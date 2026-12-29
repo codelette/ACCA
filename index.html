@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClubFinder — find your sports club in Singapore</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Top bar (logo + menu). On phones the menu moves to the bottom of the screen. -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="#/" class="logo" aria-label="ClubFinder home">
+        <span class="logo-mark">CF</span>
+        <span class="logo-text">Club<b>Finder</b></span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/" data-nav="home"><span class="nav-ico">🔎</span><span>Find clubs</span></a>
+        <a href="#/start" data-nav="start"><span class="nav-ico">➕</span><span>Start a group</span></a>
+        <a href="#/my" data-nav="my"><span class="nav-ico">⭐</span><span>My clubs</span><span class="nav-badge" id="myBadge" hidden></span></a>
+        <a href="#/dashboard" data-nav="dashboard"><span class="nav-ico">📊</span><span>For clubs</span></a>
+      </nav>
+    </div>
+  </header>
+
+  <div class="demo-strip">Prototype · all clubs, people and payments are pretend</div>
+
+  <!-- Each screen is drawn into here by app.js -->
+  <main id="app" tabindex="-1"></main>
+
+  <!-- Pop-up box and little notification, used by app.js -->
+  <div id="modal" class="modal" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
