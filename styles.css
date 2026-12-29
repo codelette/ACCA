@@ -34,7 +34,7 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; }
-body { font-family: var(--font-body); font-size: var(--t-m); line-height: 1.45; color: var(--ink); background: #EFE9E1; -webkit-font-smoothing: antialiased; }
+body { font-family: var(--font-body); font-size: var(--t-m); line-height: 1.45; color: var(--ink); -webkit-font-smoothing: antialiased; }
 a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -49,40 +49,18 @@ p { margin: 0; }
 .wordmark { font-family: var(--font-logo); font-stretch: 125%; font-weight: 900; letter-spacing: .04em; font-size: 20px; }
 .wordmark::after { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--main); margin-left: 3px; }
 
-/* ---------- Laptop stage: side panel + phone frame ---------- */
-.stage { min-height: 100%; display: flex; align-items: center; justify-content: center; gap: 72px; padding: 24px; }
-.side { width: 300px; }
-.wordmark-lg { font-size: 60px; line-height: 1; margin-bottom: 14px; }
-.wordmark-lg::after { width: 14px; height: 14px; margin-left: 5px; }
-.side-intro { font-size: var(--t-l); line-height: 1.4; margin-bottom: 28px; }
-.try-title { font-size: var(--t-s); font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; }
-.try { display: flex; flex-direction: column; gap: 6px; margin-bottom: 28px; }
-.try-link { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 999px; background: rgba(255,255,255,.65); font-weight: 600; transition: background .15s, transform .1s; }
-.try-link:hover { background: #fff; }
-.try-link:active { transform: scale(.98); }
-.try-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--main); flex: none; }
-.side-note { font-size: var(--t-s); color: var(--muted); }
-
-.phone { width: 390px; height: min(844px, calc(100vh - 48px)); min-height: 600px; border-radius: 52px; padding: 11px; background: #1E1B19; box-shadow: 0 30px 60px -20px rgba(40,30,20,.35), inset 0 0 0 2px #3A3532; flex: none; }
-.screen { position: relative; height: 100%; border-radius: 42px; overflow: hidden; background: var(--bg); }
-.screen::before { content: ""; position: absolute; top: 10px; left: 50%; transform: translateX(-50%); width: 104px; height: 30px; border-radius: 20px; background: #1E1B19; z-index: 40; }
+/* ---------- Page frame (phone-first) ----------
+   The app always fills the window. On phones the menu sits at the bottom like an app;
+   on laptops (see "Laptop website layout" at the end) it moves to the top like a website. */
+body { background: var(--bg); }
+.stage, .phone { height: 100vh; height: 100dvh; }
+.screen { position: relative; height: 100%; overflow: hidden; background: var(--bg); }
 .scroll { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
 .scroll::-webkit-scrollbar { display: none; }
-main { padding: 54px 18px calc(var(--tabbar-h) + 28px); outline: none; min-height: 100%; }
+main { padding: calc(18px + env(safe-area-inset-top)) 18px calc(var(--tabbar-h) + 28px); outline: none; min-height: 100%; }
 main.has-bar { padding-bottom: calc(var(--tabbar-h) + 104px); }
 main.flush { padding-top: 0; }
-
-/* Real phones: no frame, no side panel, fill the screen */
-@media (max-width: 760px) {
-  body { background: var(--bg); }
-  .stage { display: block; padding: 0; }
-  .side { display: none; }
-  .phone { width: 100%; height: 100vh; height: 100dvh; min-height: 0; border-radius: 0; padding: 0; background: none; box-shadow: none; }
-  .screen { border-radius: 0; }
-  .screen::before { display: none; }
-  main { padding-top: calc(18px + env(safe-area-inset-top)); }
-  main.flush { padding-top: 0; }
-}
+.tabbar .nav-logo, .site-foot, .book-card { display: none; }
 
 /* ---------- Tab bar ---------- */
 .tabbar { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(4, 1fr); background: rgba(255,255,255,.94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--line); z-index: 20; }
@@ -185,8 +163,7 @@ main.flush { padding-top: 0; }
 /* ---------- Club page ---------- */
 .hero-art { height: 280px; margin: 0 -18px 18px; }
 .hero-art::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,.28) 0%, rgba(0,0,0,0) 35%); pointer-events: none; }
-.hero-btns { position: absolute; left: 14px; right: 14px; top: calc(50px + env(safe-area-inset-top)); display: flex; justify-content: space-between; z-index: 3; }
-@media (max-width: 760px) { .hero-btns { top: calc(14px + env(safe-area-inset-top)); } }
+.hero-btns { position: absolute; left: 14px; right: 14px; top: calc(14px + env(safe-area-inset-top)); display: flex; justify-content: space-between; z-index: 3; }
 .round-btn { width: 42px; height: 42px; border-radius: 50%; border: 0; background: rgba(255,255,255,.95); display: grid; place-items: center; color: var(--ink); transition: transform .12s; }
 .round-btn:active { transform: scale(.9); }
 .round-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -425,3 +402,95 @@ select.input { appearance: none; background: #fff url("data:image/svg+xml,%3Csvg
 
 .reset-note { text-align: center; margin-top: 28px; font-size: var(--t-s); color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ================= Laptop website layout =================
+   From 761px wide: menu bar at the top, content centred, clubs in a grid,
+   pop-ups in the middle of the screen. Phones ignore all of this. */
+@media (min-width: 761px) {
+  :root { --nav-h: 68px; --page: 1180px; }
+  .scroll { top: var(--nav-h); scrollbar-width: auto; }
+  .scroll::-webkit-scrollbar { display: block; width: 10px; }
+  .scroll::-webkit-scrollbar-thumb { background: #DDD4C9; border-radius: 5px; }
+  main { max-width: var(--page); margin: 0 auto; padding: 36px 40px 64px; min-height: calc(100% - 90px); }
+  main.flush { padding-top: 28px; }
+
+  /* Top menu bar */
+  .tabbar { top: 0; bottom: auto; height: var(--nav-h); padding: 0 max(40px, calc((100% - var(--page)) / 2 + 40px)); display: flex; align-items: center; gap: 6px; border-top: 0; border-bottom: 1px solid var(--line); }
+  .tabbar .nav-logo { display: block; margin-right: auto; font-size: 22px; color: var(--ink); }
+  .tabbar a:not(.nav-logo) { flex-direction: row; gap: 8px; font-size: 14px; padding: 9px 14px; border-radius: 999px; color: var(--ink); transition: background .15s; }
+  .tabbar a:not(.nav-logo):hover { background: var(--bg); }
+  .tabbar a.active { color: var(--main); background: var(--main-soft); }
+  .tabbar a.active:hover { background: var(--main-soft); }
+  .tabbar svg { width: 18px; height: 18px; }
+  .tab-badge { position: static; border: 0; margin-left: -2px; }
+
+  /* Footer */
+  .site-foot { display: flex; justify-content: space-between; align-items: center; gap: 20px; max-width: var(--page); margin: 0 auto; padding: 24px 40px 32px; border-top: 1px solid var(--line); font-size: var(--t-s); color: var(--muted); }
+  .site-foot .wordmark { font-size: 16px; color: var(--ink); }
+
+  h1 { font-size: 40px; }
+  .page-title { margin-bottom: 22px; }
+
+  /* Discover */
+  main[data-page="discover"] .topline { display: none; }
+  .search-row { max-width: 640px; }
+  .search, .icon-btn { height: 52px; }
+  .icon-btn { width: 52px; }
+  .sport-row { flex-wrap: wrap; margin: 0 0 12px; padding: 0; overflow: visible; }
+  .day-row { grid-template-columns: repeat(7, 64px); margin-bottom: 26px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 24px; }
+  .card-art { height: 190px; }
+  .club-card { transition: transform .15s ease, box-shadow .15s ease; }
+  .club-card:hover { transform: translateY(-3px); box-shadow: 0 2px 4px rgba(40,30,20,.05), 0 14px 30px rgba(40,30,20,.09); }
+  .empty { max-width: 520px; margin: 0 auto; }
+  .btn-main:hover, .btn-ink:hover { filter: brightness(.95); }
+  .btn-ghost:hover { background: var(--bg); }
+
+  /* Club page: wide photo, then details on the left and a booking box that stays in view on the right */
+  main[data-page="club"] { max-width: 1120px; }
+  main.has-bar { padding-bottom: 64px; }
+  .hero-art { height: 420px; margin: 0 0 30px; border-radius: var(--r-card); }
+  .hero-btns { top: 16px; left: 16px; right: 16px; }
+  .club-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 40px; align-items: start; }
+  .club-head h1 { font-size: 40px; }
+  .facts { gap: 12px; }
+  .fact { padding: 16px; }
+  .fact .v { font-size: var(--t-m); }
+  .reviews { margin: 0; padding: 2px 0 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); overflow: visible; }
+  .review { width: auto; }
+  #shareBtn, .bottom-bar { display: none; }
+  .book-card { display: block; position: sticky; top: 24px; background: var(--card); border-radius: var(--r-card); padding: 24px; box-shadow: 0 2px 4px rgba(40,30,20,.04), 0 12px 36px rgba(40,30,20,.08); }
+  .book-price .fee { font-size: 30px; }
+  .book-price small { color: var(--muted); }
+  .book-type { display: inline-block; margin: 8px 0 14px; font-size: var(--t-s); font-weight: 600; color: var(--main-press); background: var(--main-soft); padding: 4px 10px; border-radius: 999px; }
+  .book-next { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--t-s); color: var(--muted); padding: 12px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .book-next b { color: var(--ink); }
+  .book-btn .btn { width: 100%; }
+  .book-note { font-size: var(--t-s); color: var(--muted); text-align: center; margin: 10px 0 16px; }
+
+  /* Forms and results: a comfortable reading width */
+  main[data-page="join"], main[data-page="start"] { max-width: 680px; }
+  .result { max-width: 520px; margin: 0 auto; }
+
+  /* My clubs: two columns of cards */
+  main[data-page="my"] { max-width: 1000px; }
+  .mine { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .mine-item { padding: 14px; }
+
+  /* Run a club */
+  main[data-page="run"] { max-width: 1000px; }
+  .manage-pick { max-width: 440px; }
+  main[data-page="run"] .mine-acts .btn { flex: 0 0 auto; padding-left: 22px; padding-right: 22px; }
+  .stat-grid { grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .stat { padding: 18px; }
+  .stat .v { font-size: 30px; }
+
+  /* Pop-ups: centred windows instead of bottom sheets */
+  .sheet-wrap { justify-content: center; align-items: center; padding: 24px; }
+  .sheet { width: 480px; max-width: 100%; max-height: 86%; border-radius: 20px; padding: 26px 28px 28px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); animation: popin .2s ease; }
+  .sheet-handle { display: none; }
+
+  .toast { bottom: 28px; }
+  .toast.up { bottom: 28px; }
+}
+@keyframes popin { from { opacity: 0; transform: translateY(10px) scale(.98); } }

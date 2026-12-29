@@ -239,6 +239,7 @@ function router() {
   closeSheet();
   $("#bottomBar").innerHTML = "";
   app.className = "";
+  app.dataset.page = ["club", "join", "my", "start", "run"].includes(page) ? page : "discover"; // lets the laptop layout size each page
   const tab = { club: "discover", join: "discover", my: "my", start: "start", run: "run" }[page] || "discover";
   $$(".tabbar a").forEach(a => a.classList.toggle("active", a.dataset.tab === tab));
 
@@ -529,6 +530,7 @@ function renderClub(id) {
           <button class="round-btn heart-btn ${saved ? "on" : ""}" id="saveBtn" aria-label="Save" aria-pressed="${saved}">${ICONS.heart}</button>
         </div>
       </div>`)}
+    <div class="club-layout"><div class="club-main">
     <div class="club-head">
       <h1>${esc(c.name)}</h1>
       <div class="sub">${esc(sportLabel(c))} · ${esc(c.area)} · ${c.fee ? money(c.fee) + "/month" : "Free"}</div>
@@ -585,7 +587,17 @@ function renderClub(id) {
       </div>
     </div>
 
-    <button class="btn btn-ghost btn-block press" id="shareBtn">${icon(ICONS.share, 18)} Share with a friend</button>`;
+    <button class="btn btn-ghost btn-block press" id="shareBtn">${icon(ICONS.share, 18)} Share with a friend</button>
+    </div>
+    <aside class="book-card" aria-label="Join this club">
+      <div class="book-price">${feeHTML(c.fee)}${c.fee ? "" : "<small> · no fee</small>"}</div>
+      <div class="book-type">${JOIN_TYPES[c.type].label}</div>
+      ${next ? `<div class="book-next">${icon(ICONS.clock, 16)} Next: <b>${esc(next.label)}</b></div>` : ""}
+      <div class="book-btn">${joinButton(c)}</div>
+      <p class="book-note">${c.type === "open" ? (c.fee ? "Pay the first month and you're in." : "Free to join, straight away.") : "No payment until you're accepted."}</p>
+      <button class="btn btn-ghost btn-block press" id="shareSide">${icon(ICONS.share, 18)} Share with a friend</button>
+    </aside>
+    </div>`;
 
   $("#bottomBar").innerHTML = `<div class="bottom-bar"><div class="price">${feeHTML(c.fee)}<small>${c.fee ? "per month" : "no fee"}</small></div>${joinButton(c)}</div>`;
 
@@ -593,6 +605,7 @@ function renderClub(id) {
   $("#saveBtn").onclick = e => { const on = toggleSave(c.id); e.currentTarget.classList.toggle("on", on); e.currentTarget.setAttribute("aria-pressed", on); };
   $("#shareBtn").onclick = () => openShare(c);
   $("#shareTop").onclick = () => openShare(c);
+  $("#shareSide").onclick = () => openShare(c);
   $$("[data-info]").forEach(b => b.onclick = () => openInfo(b.dataset.info, c));
 }
 
@@ -1044,12 +1057,6 @@ function handleRequest(c, reqId, act) {
   if (act === "decline") confirmSheet(`Decline ${isYou ? "your own request" : firstName(who)}?`, "They'll get a kind message saying it's not the right fit right now.", "Decline", apply);
   else apply();
 }
-
-/* ================= Side panel shortcuts (laptop) ================= */
-$$(".try-link[data-search]").forEach(a => a.addEventListener("click", () => {
-  resetFilters(); filters.q = a.dataset.search;
-  if (location.hash === "#/" || location.hash === "") router();
-}));
 
 /* ================= Start ================= */
 updateBadges();

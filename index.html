@@ -13,29 +13,18 @@
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <!-- One layout for every screen size: phones get an app look (menu at the bottom),
+       laptops get a website look (menu at the top). See the end of styles.css. -->
   <div class="stage">
-    <!-- Laptop only: the name, a one-line intro and "try this" shortcuts beside the phone -->
-    <aside class="side">
-      <div class="wordmark wordmark-lg">ACCA</div>
-      <p class="side-intro">Find a sports club in Singapore and actually show up, even if you're starting solo.</p>
-      <div class="try">
-        <div class="try-title">Try this</div>
-        <a class="try-link" href="#/club/dink-drive"><span class="try-dot"></span>Join an open club</a>
-        <a class="try-link" href="#/club/sled-push-society"><span class="try-dot"></span>Ask to join an approval club</a>
-        <a class="try-link" href="#/club/station-eight"><span class="try-dot"></span>Request a trial</a>
-        <a class="try-link" href="#/run"><span class="try-dot"></span>Accept people as an organiser</a>
-        <a class="try-link" href="#/start"><span class="try-dot"></span>Start your own group</a>
-        <a class="try-link" data-search="weekend" href="#/"><span class="try-dot"></span>Search "weekend"</a>
-      </div>
-      <p class="side-note">Demo only · made-up clubs and people · no real payments<br>Club photos from Pexels (free to use)</p>
-    </aside>
-
-    <!-- The phone. On a real phone the frame disappears and the app fills the screen. -->
     <div class="phone">
       <div class="screen" id="screen">
-        <div class="scroll" id="scroll"><main id="app" tabindex="-1"></main></div>
+        <div class="scroll" id="scroll">
+          <main id="app" tabindex="-1"></main>
+          <footer class="site-foot"><span class="wordmark">ACCA</span><span>Demo only · made-up clubs and people · no real payments · Club photos from Pexels</span></footer>
+        </div>
         <div id="bottomBar"></div>
         <nav class="tabbar" aria-label="Main">
+          <a class="nav-logo wordmark" href="#/" aria-label="ACCA home">ACCA</a>
           <a href="#/" data-tab="discover">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg><span>Discover</span></a>
           <a href="#/my" data-tab="my">
