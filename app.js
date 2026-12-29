@@ -1,805 +1,1056 @@
 /*
-  app.js — makes ClubFinder clickable.
+  app.js — makes ACCA clickable.
 
   How it works, in short:
   - The part of the web address after "#" decides which screen to show
     (for example  index.html#/club/dink-drive ). This works without a server.
-  - Anything you do (join requests, groups you start, dashboard changes) is saved
-    in your browser's own storage (localStorage), so it's still there after a refresh.
-    Nothing is sent anywhere.
+  - What you do (joining, saving, groups you start, organiser decisions) is saved in
+    your browser's own storage (localStorage), so it survives a refresh. Nothing is sent anywhere.
 */
 
 /* ================= Saved state ================= */
-const STORE_KEY = "clubfinder-demo-v1";
+const STORE_KEY = "acca-demo-v3";
 
 function freshState() {
   return {
-    memberships: {},   // clubId -> { status: "trial" | "pay" | "joined", date, name, email, ... }
-    myGroups: [],      // groups the user started
-    dash: {            // the "For clubs" dashboard
-      requests: DASHBOARD_SAMPLE.requests.slice(),
-      newMembers: [],
-      promoted: false,
-      reminded: []
-    }
+    memberships: {},  // clubId -> { status, name, email, date, ... }
+                      // status: "pay" | "waiting" | "trial" | "trialBooked" | "joined" | "declined"
+    saved: [],        // hearted club ids
+    myGroups: [],     // groups the user started
+    promoted: {},     // clubId -> true (promoted from "Run a club")
+    org: {}           // clubId -> organiser decisions { decisions, paid, reminded }
   };
 }
-
 let state = loadState();
-
 function loadState() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (saved && saved.memberships && saved.dash) return saved;
-  } catch (e) { /* storage blocked or broken: start fresh */ }
+    const s = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (s && s.memberships) return Object.assign(freshState(), s);
+  } catch (e) { /* storage blocked: start fresh */ }
   return freshState();
 }
 function saveState() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
-  updateBadge();
+  updateBadges();
 }
 
-// The search box and filters on the main page (kept while you move between screens)
-const filters = { q: "", sport: "", day: "", area: "", solo: false };
+// Discover's search and filters (kept while you move between screens)
+const filters = { q: "", sport: "", days: [], area: "", price: "", level: "", solo: false };
+function resetFilters() { Object.assign(filters, { q: "", sport: "", days: [], area: "", price: "", level: "", solo: false }); }
 
 /* ================= Small helpers ================= */
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const app = $("#app");
+const scroller = $("#scroll");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-// Makes text safe to put on the page (so typed-in text can't break the layout)
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
-function money(n) { return n === 0 ? "Free" : "S$" + Number(n).toLocaleString("en-SG"); }
-function sportOf(club) { return SPORTS[club.sport] || SPORTS.Other; }
-function clubDays(club) { return DAYS.filter(d => club.sessions.some(s => s.day === d)); }
-function levelClass(level) { return "lvl-" + String(level).split(" ")[0]; }
-function today() { return new Date().toLocaleDateString("en-SG", { day: "numeric", month: "short", year: "numeric" }); }
-function initials(name) { return name.split(/\s+/).map(w => w[0]).join("").slice(0, 2).toUpperCase(); }
-function avatarColor(name) {
-  const colors = ["#FF6B35", "#2BB673", "#3A86FF", "#9B5DE5", "#E63946", "#0077B6", "#D9488F"];
-  let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return colors[h % colors.length];
+function money(n) { return "S$" + Number(n).toLocaleString("en-SG", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }); }
+function round2(n) { return Math.round(n * 100) / 100; }
+function feeHTML(fee) { return fee === 0 ? `<span class="fee">Free</span>` : `<span class="fee">${money(fee)}<small>/mo</small></span>`; }
+function sportOf(c) { return SPORTS[c.sport] || SPORTS.Other; }
+function sportLabel(c) { return c.sport === "Other" && c.customSport ? c.customSport : c.sport; }
+function clubDays(c) { return DAYS.filter(d => c.sessions.some(s => s.day === d)); }
+function firstName(name) { return String(name).split(" ")[0]; }
+function initials(name) { return name.replace(/[^A-Za-z ]/g, "").split(/\s+/).filter(Boolean).map(w => w[0]).join("").slice(0, 2).toUpperCase(); }
+const AV_COLORS = Object.values(SPORTS).map(s => s.soft);
+function avatarColor(name) { const r = seededRandom(name); return AV_COLORS[Math.floor(r() * AV_COLORS.length)]; }
+function avatar(name, cls = "") { return `<span class="av ${cls}" style="background:${avatarColor(name)}" aria-hidden="true">${initials(name)}</span>`; }
+function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
+function icon(svg, size, color = "currentColor") { return svg.replace("<svg", `<svg width="${size}" height="${size}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`); }
+
+const ICONS = {
+  search: `<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>`,
+  sliders: `<svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>`,
+  heart: `<svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>`,
+  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>`,
+  back: `<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>`,
+  share: `<svg viewBox="0 0 24 24"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>`,
+  shield: `<svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 5-3.5 8.5-7 10-3.5-1.5-7-5-7-10V6z"/><path d="M9 12l2 2 4-4"/></svg>`,
+  medal: `<svg viewBox="0 0 24 24"><circle cx="12" cy="15" r="5"/><path d="M8.5 11L6 3h4l2 5 2-5h4l-2.5 8"/></svg>`,
+  clock: `<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>`,
+  party: `<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>`
+};
+
+/* ================= Time (Singapore) ================= */
+// For testing you can set window.ACCA_NOW to a date; normally it's "now".
+function now() { return window.ACCA_NOW ? new Date(window.ACCA_NOW) : new Date(); }
+function sgParts(date) {
+  const parts = {};
+  new Intl.DateTimeFormat("en-GB", { timeZone: SETTINGS.timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(date).forEach(p => { if (p.type !== "literal") parts[p.type] = Number(p.value); });
+  return parts; // { year, month, day, hour, minute }
 }
-function to12h(t) { // "19:30" -> "7:30 pm"
-  const [h, m] = t.split(":").map(Number);
+function to12h(hhmm) {
+  const [h, m] = hhmm.split(":").map(Number);
   return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
 }
+function timeRange(s) { return `${to12h(s.start)} – ${to12h(s.end)}`; }
+function toMin(hhmm) { const [h, m] = hhmm.split(":").map(Number); return h * 60 + m; }
+// The next session that hasn't started yet, worked out in Singapore time.
+function nextSession(c) {
+  const p = sgParts(now());
+  const nowMin = p.hour * 60 + p.minute;
+  for (let off = 0; off <= 7; off++) {
+    const d = new Date(Date.UTC(p.year, p.month - 1, p.day + off));
+    const dayName = DAYS[(d.getUTCDay() + 6) % 7];
+    const todays = c.sessions.filter(s => s.day === dayName).sort((a, b) => toMin(a.start) - toMin(b.start));
+    for (const s of todays) {
+      if (off === 0 && toMin(s.start) <= nowMin) continue; // already started or over
+      return { session: s, label: `${dayName} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}, ${to12h(s.start)}` };
+    }
+  }
+  return null;
+}
+function thisMonth() { const p = sgParts(now()); return `${MONTHS[p.month - 1]} ${p.year}`; }
+function todayLabel() { const p = sgParts(now()); return `${p.day} ${MONTHS[p.month - 1]}`; }
 
-// All clubs: groups you started + the sample clubs. The dashboard's "Promote" switch
-// changes whether Sled Push Society is promoted.
+/* ================= Clubs, members, requests ================= */
 function allClubs() {
-  const base = CLUBS.map(c => c.id === DASHBOARD_SAMPLE.clubId ? { ...c, promoted: c.promoted || state.dash.promoted } : c);
-  return [...state.myGroups.slice().reverse(), ...base];
+  const withPromo = c => state.promoted[c.id] ? { ...c, promoted: true } : c;
+  return [...state.myGroups.slice().reverse().map(withPromo), ...CLUBS.map(withPromo)];
 }
 function findClub(id) { return allClubs().find(c => c.id === id); }
-function membership(id) { return state.memberships[id]; }
+function org(id) { return state.org[id] || (state.org[id] = { decisions: {}, paid: {}, reminded: {} }); }
 
+// Sample join requests for a club (always the same for a club).
+function sampleRequests(c) {
+  if (c.mine) return c.sampleRequests || [];
+  if (c.type === "open") return [];
+  const r = seededRandom(c.id + "-req");
+  const pool = SAMPLE_REQUESTERS.slice();
+  const whens = ["2 hours ago", "Yesterday", "2 days ago", "3 days ago"];
+  const n = 2 + Math.floor(r() * 2);
+  return Array.from({ length: n }, (_, i) => ({
+    id: `${c.id}-r${i}`,
+    name: pool.splice(Math.floor(r() * pool.length), 1)[0],
+    note: SAMPLE_NOTES[Math.floor(r() * SAMPLE_NOTES.length)],
+    when: whens[i]
+  }));
+}
+
+// Everyone in the club right now. Fees only count members marked "paid".
+function memberList(c) {
+  const o = org(c.id);
+  let list;
+  if (c.mine) {
+    list = [{ key: "you-organiser", name: "You", since: c.createdOn || thisMonth(), role: "organiser", paid: true }];
+  } else {
+    const r = seededRandom(c.id);
+    const pool = SAMPLE_NAMES.slice();
+    list = [];
+    const howMany = Math.min(c.members, pool.length);
+    for (let i = 0; i < howMany; i++) {
+      const name = pool.splice(Math.floor(r() * pool.length), 1)[0];
+      const since = `${MONTHS[Math.floor(r() * 12)]} ${2026 - Math.floor(r() * Math.min(c.years, 4))}`;
+      const paidBase = c.fee === 0 || r() > 0.15;
+      list.push({ key: name, name, since, paid: paidBase || !!o.paid[name] });
+    }
+  }
+  sampleRequests(c).forEach(q => {
+    if (o.decisions[q.id] === "accepted") list.push({ key: q.name, name: q.name, since: thisMonth(), paid: c.fee === 0 || !!o.paid[q.name], isNew: true });
+  });
+  const m = state.memberships[c.id];
+  if (m && m.status === "joined") list.push({ key: "you", name: m.name || "You", since: m.joinedMonth || thisMonth(), paid: true, isYou: true, isNew: true });
+  return list;
+}
+
+function feeSummary(c) {
+  const payers = memberList(c).filter(m => m.role !== "organiser");
+  const paid = payers.filter(m => m.paid).length;
+  const unpaid = payers.length - paid;
+  const collected = paid * c.fee;
+  const platform = round2(collected * SETTINGS.platformFeeRate);
+  return { paid, unpaid, collected, unpaidAmount: unpaid * c.fee, platform, receives: round2(collected - platform) };
+}
+
+// Open requests the organiser still has to deal with (sample people + you)
+function openRequests(c) {
+  const o = org(c.id);
+  const list = sampleRequests(c)
+    .filter(q => !o.decisions[q.id] || o.decisions[q.id] === "trialBooked")
+    .map(q => ({ ...q, stage: o.decisions[q.id] === "trialBooked" ? "booked" : "new" }));
+  const m = state.memberships[c.id];
+  if (m && ["waiting", "trial", "trialBooked"].includes(m.status)) {
+    list.unshift({ id: "you", name: m.name, note: m.note || (m.solo ? "Coming solo!" : "Keen to join."), when: m.date, isYou: true, stage: m.status === "trialBooked" ? "booked" : "new" });
+  }
+  return list;
+}
+
+function updateBadges() {
+  const waiting = Object.values(state.memberships).filter(m => m.status !== "joined" && m.status !== "declined").length;
+  const b = $("#myBadge"); b.textContent = waiting; b.hidden = waiting === 0;
+  const pending = state.myGroups.reduce((n, g) => n + openRequests(g).length, 0);
+  const rb = $("#runBadge"); rb.textContent = pending; rb.hidden = pending === 0;
+}
+
+/* ================= Pictures ================= */
+// A stock photo with the sport drawing underneath (shown if the photo can't load).
+function artBox(c, cls, w, h, inner = "") {
+  const id = c.photo || SPORT_PHOTOS[c.sport] || SPORT_PHOTOS.Other;
+  return `<div class="art-box ${cls}">${sportArt(c.sport, c.id)}
+    <img class="photo" src="${photoUrl(id, w, h)}" alt="" loading="lazy" onerror="this.remove()">${inner}</div>`;
+}
+
+/* ================= Toast, sheets, celebration ================= */
 let toastTimer;
 function toast(msg) {
   const t = $("#toast");
   t.textContent = msg;
+  t.classList.toggle("up", !!$("#bottomBar").innerHTML);
   t.classList.add("show");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove("show"), 2600);
 }
-
-// A simple pop-up. buttons: [{ label, cls, action }]
-function modal(html, buttons) {
-  const m = $("#modal");
-  m.innerHTML = `<div class="modal-box" role="dialog" aria-modal="true">${html}
-    <div class="actions">${buttons.map((b, i) => `<button class="btn ${b.cls || "btn-ghost"}" data-i="${i}">${esc(b.label)}</button>`).join("")}</div></div>`;
-  m.hidden = false;
-  $$("button[data-i]", m).forEach(btn => btn.onclick = () => {
-    closeModal();
-    const b = buttons[btn.dataset.i];
-    if (b.action) b.action();
-  });
-  m.onclick = e => { if (e.target === m) closeModal(); };
-  $("button[data-i]", m).focus();
+function openSheet(html, onReady) {
+  const w = $("#sheet");
+  w.innerHTML = `<div class="sheet-backdrop" data-close></div>
+    <div class="sheet" role="dialog" aria-modal="true"><div class="sheet-handle"></div>${html}</div>`;
+  w.hidden = false;
+  $$("[data-close]", w).forEach(el => el.addEventListener("click", closeSheet));
+  if (onReady) onReady($(".sheet", w));
+  const first = $(".sheet button, .sheet input, .sheet select", w);
+  if (first) first.focus({ preventScroll: true });
 }
-function closeModal() { $("#modal").hidden = true; $("#modal").innerHTML = ""; }
-document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#modal").hidden) closeModal(); });
-
-function updateBadge() {
-  const n = Object.values(state.memberships).filter(m => m.status !== "joined").length;
-  const b = $("#myBadge");
-  b.textContent = n;
-  b.hidden = n === 0;
+function closeSheet() { const w = $("#sheet"); w.hidden = true; w.innerHTML = ""; }
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#sheet").hidden) closeSheet(); });
+function confirmSheet(title, text, yesLabel, onYes) {
+  openSheet(`<h2>${esc(title)}</h2><p class="lead">${esc(text)}</p>
+    <div class="sheet-actions"><button class="btn btn-ghost press" data-close>Never mind</button><button class="btn btn-main press" id="yes">${esc(yesLabel)}</button></div>`,
+  s => { $("#yes", s).onclick = () => { closeSheet(); onYes(); }; });
+}
+function celebrate() {
+  const box = $("#confetti");
+  const colors = ["var(--main)", "var(--ink)", "#F2C14E", "#6FAE84", "#7FA7C9", "#E9A3B8"];
+  box.innerHTML = Array.from({ length: 46 }, () => {
+    const left = Math.random() * 100, dx = (Math.random() - .5) * 120, rot = (Math.random() - .5) * 720, delay = Math.random() * .35;
+    return `<i style="left:${left}%;background:${colors[Math.floor(Math.random() * colors.length)]};--dx:${dx}px;--rot:${rot}deg;animation-delay:${delay}s"></i>`;
+  }).join("");
+  setTimeout(() => { box.innerHTML = ""; }, 2300);
 }
 
 /* ================= Screen switching ================= */
+let navCount = 0; // how many screens you've moved through (for the back button)
 function router() {
-  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
-  const [page, id, step] = parts;
-  closeModal();
-
-  const nav = { "": "home", club: "home", join: "home", start: "start", my: "my", dashboard: "dashboard" }[page || ""] || "home";
-  $$(".nav a").forEach(a => a.classList.toggle("active", a.dataset.nav === nav));
+  const [page, id, step] = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  closeSheet();
+  $("#bottomBar").innerHTML = "";
+  app.className = "";
+  const tab = { club: "discover", join: "discover", my: "my", start: "start", run: "run" }[page] || "discover";
+  $$(".tabbar a").forEach(a => a.classList.toggle("active", a.dataset.tab === tab));
 
   if (page === "club") renderClub(id);
   else if (page === "join") renderJoin(id, step);
-  else if (page === "start") renderStart();
   else if (page === "my") renderMy();
-  else if (page === "dashboard") renderDashboard();
-  else renderHome();
-
-  window.scrollTo(0, 0);
+  else if (page === "start") renderStart(id);
+  else if (page === "run") renderRun(id);
+  else renderDiscover();
+  scroller.scrollTop = 0;
 }
-window.addEventListener("hashchange", router);
-
-function go(hash) {
-  if (location.hash === hash) router(); else location.hash = hash;
-}
+window.addEventListener("hashchange", () => { navCount++; router(); });
+function go(hash) { if (location.hash === hash) router(); else location.hash = hash; }
 
 function notFound() {
-  app.innerHTML = `<div class="empty"><div class="big">🤷</div><h2>Club not found</h2>
-    <p class="muted">It may have been removed.</p><a class="btn btn-primary" href="#/">Back to all clubs</a></div>`;
+  app.innerHTML = `<div class="empty" style="margin-top:40px"><h2>Can't find that club</h2><p>It may have been removed.</p>
+    <a class="btn btn-main press" href="#/">Back to Discover</a></div>`;
 }
-
-const resetLink = `<p class="footer-note">This is a clickable prototype. Nothing you enter leaves your computer.
-  <button class="link-btn" data-reset>Reset demo data</button></p>`;
+const resetNote = `<p class="reset-note">Demo only. Nothing leaves your device. <button class="link" data-reset>Reset demo</button></p>`;
 function wireReset() {
   const b = $("[data-reset]", app);
-  if (b) b.onclick = () => modal(`<h2>Reset the demo?</h2><p class="muted">This clears your join requests, groups you started and dashboard changes.</p>`,
-    [{ label: "Cancel" }, { label: "Reset", cls: "btn-primary", action: () => {
-      state = freshState(); saveState();
-      Object.assign(filters, { q: "", sport: "", day: "", area: "", solo: false });
-      toast("Demo data reset"); go("#/");
-    } }]);
+  if (b) b.onclick = () => confirmSheet("Reset the demo?", "This clears your requests, saved clubs, groups and organiser changes.", "Reset", () => {
+    state = freshState(); saveState(); resetFilters(); toast("Demo reset"); go("#/");
+  });
 }
 
-/* ================= 1. Main page ================= */
-function renderHome() {
+/* ================= 1. Discover ================= */
+const STOP_WORDS = ["club", "clubs", "group", "groups", "in", "at", "near", "on", "the", "a", "and", "sg", "singapore", "for"];
+const DAY_WORDS = {
+  weekend: ["Sat", "Sun"], weekends: ["Sat", "Sun"], weekday: ["Mon", "Tue", "Wed", "Thu", "Fri"], weekdays: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+  mon: ["Mon"], monday: ["Mon"], tue: ["Tue"], tues: ["Tue"], tuesday: ["Tue"], wed: ["Wed"], wednesday: ["Wed"],
+  thu: ["Thu"], thur: ["Thu"], thurs: ["Thu"], thursday: ["Thu"], fri: ["Fri"], friday: ["Fri"],
+  sat: ["Sat"], saturday: ["Sat"], sun: ["Sun"], sunday: ["Sun"]
+};
+// Search looks at the club name, sport and area only (not the description).
+// Each word must match the start of a word, so "run" finds Running clubs but not "brunch".
+// "weekend", "weekday" and day names match the days a club meets.
+function searchMatch(c, q) {
+  const words = q.toLowerCase().split(/[^a-z0-9&]+/).filter(w => w && !STOP_WORDS.includes(w));
+  const haystack = `${c.name} ${sportLabel(c)} ${c.sport} ${c.area}`.toLowerCase().split(/[^a-z0-9&]+/).filter(Boolean);
+  return words.every(w => {
+    if (DAY_WORDS[w]) return clubDays(c).some(d => DAY_WORDS[w].includes(d));
+    return haystack.some(h => h.startsWith(w));
+  });
+}
+function matches(c, f = filters) {
+  if (f.q.trim() && !searchMatch(c, f.q)) return false;
+  if (f.sport && c.sport !== f.sport) return false;
+  if (f.days.length && !clubDays(c).some(d => f.days.includes(d))) return false;
+  if (f.area && c.area !== f.area) return false;
+  if (f.price && !PRICES.find(p => p.id === f.price).test(c.fee)) return false;
+  if (f.level && c.level !== f.level) return false;
+  if (f.solo && !c.solo) return false;
+  return true;
+}
+function sheetFilterCount() { return [filters.area, filters.price, filters.level, filters.solo].filter(Boolean).length; }
+function anyFilter() { return !!(filters.q.trim() || filters.sport || filters.days.length || sheetFilterCount()); }
+function sortClubs(list) { const rank = c => c.promoted ? 0 : c.mine ? 1 : 2; return list.slice().sort((a, b) => rank(a) - rank(b)); }
+
+function renderDiscover() {
   const clubs = allClubs();
   const sports = Object.keys(SPORTS).filter(s => clubs.some(c => c.sport === s));
-  const areas = Array.from(new Set([...AREAS, ...clubs.map(c => c.area)])).sort();
-
   app.innerHTML = `
-    <section class="hero">
-      <h1>Find your <span>people</span>. Play your sport.</h1>
-      <p>Sports clubs across Singapore that welcome adults who are new, busy, or coming solo.</p>
-      <div class="search" role="search">
-        <span aria-hidden="true">🔎</span>
-        <input id="q" type="search" placeholder="Search a sport, club or area…" aria-label="Search clubs" value="${esc(filters.q)}">
-        <button class="btn btn-primary btn-sm" id="qGo">Search</button>
-      </div>
-    </section>
-
-    <div class="chip-row" role="group" aria-label="Filter by sport">
-      <button class="chip ${filters.sport ? "" : "on"}" data-sport="">All sports</button>
-      ${sports.map(s => `<button class="chip ${filters.sport === s ? "on" : ""}" data-sport="${esc(s)}">${SPORTS[s].emoji} ${esc(s)}</button>`).join("")}
+    <div class="topline"><span class="wordmark">ACCA</span><span class="hello">Singapore</span></div>
+    <h1 class="page-title">Find your people</h1>
+    <div class="search-row">
+      <label class="search">${ICONS.search}
+        <input id="q" type="search" enterkeyhint="search" placeholder="Sport, club or area" aria-label="Search clubs" value="${esc(filters.q)}" autocomplete="off">
+        <button class="search-clear" id="qClear" aria-label="Clear search" ${filters.q ? "" : "hidden"}>✕</button>
+      </label>
+      <button class="icon-btn" id="filterBtn" aria-label="More filters">${ICONS.sliders}<span class="count" id="filterCount" hidden></span></button>
     </div>
-
-    <div class="filters">
-      <select class="select" id="fSport" aria-label="Sport">
-        <option value="">Any sport</option>
-        ${sports.map(s => `<option ${filters.sport === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
-      </select>
-      <select class="select" id="fDay" aria-label="Day">
-        <option value="">Any day</option>
-        ${DAYS.map(d => `<option ${filters.day === d ? "selected" : ""}>${d}</option>`).join("")}
-      </select>
-      <select class="select" id="fArea" aria-label="Area">
-        <option value="">Any area</option>
-        ${areas.map(a => `<option ${filters.area === a ? "selected" : ""}>${esc(a)}</option>`).join("")}
-      </select>
-      <label class="toggle"><input type="checkbox" id="fSolo" ${filters.solo ? "checked" : ""}> 🙋 Fine to come alone</label>
+    <div class="sport-row" role="group" aria-label="Sport">
+      <button class="sport-pill all ${filters.sport ? "" : "on"}" data-sport="">All</button>
+      ${sports.map(s => `<button class="sport-pill ${filters.sport === s ? "on" : ""}" data-sport="${esc(s)}" style="background:${SPORTS[s].soft}"><span class="dot" style="background:${SPORTS[s].color}"></span>${esc(s)}</button>`).join("")}
     </div>
-
-    <div class="results-bar">
-      <div id="count" class="muted"></div>
-      <button class="link-btn" id="clear">Clear filters</button>
+    <div class="day-row" role="group" aria-label="Days">
+      ${DAYS.map(d => `<button class="day-btn ${filters.days.includes(d) ? "on" : ""}" data-day="${d}" aria-pressed="${filters.days.includes(d)}">${d}</button>`).join("")}
     </div>
-    <div id="results"></div>
-    ${resetLink}`;
+    <div class="results-line"><b id="count"></b><button class="link" id="clearAll">Clear all</button></div>
+    <div id="results"></div>`;
 
   const q = $("#q");
-  q.addEventListener("input", () => { filters.q = q.value; drawResults(); });
-  q.addEventListener("keydown", e => { if (e.key === "Enter") drawResults(); });
-  $("#qGo").onclick = () => { filters.q = q.value; drawResults(); $("#results").scrollIntoView({ behavior: "smooth", block: "start" }); };
-
-  const setSport = s => {
-    filters.sport = s;
-    $("#fSport").value = s;
-    $$(".chip[data-sport]").forEach(c => c.classList.toggle("on", c.dataset.sport === s));
+  q.addEventListener("input", () => { filters.q = q.value; $("#qClear").hidden = !q.value; drawResults(); });
+  q.addEventListener("keydown", e => { if (e.key === "Enter") q.blur(); });
+  $("#qClear").onclick = e => { e.preventDefault(); filters.q = ""; q.value = ""; $("#qClear").hidden = true; drawResults(); q.focus(); };
+  $$(".sport-pill").forEach(b => b.onclick = () => {
+    filters.sport = b.dataset.sport;
+    $$(".sport-pill").forEach(x => x.classList.toggle("on", x === b));
     drawResults();
-  };
-  $$(".chip[data-sport]").forEach(c => c.onclick = () => setSport(c.dataset.sport));
-  $("#fSport").onchange = e => setSport(e.target.value);
-  $("#fDay").onchange = e => { filters.day = e.target.value; drawResults(); };
-  $("#fArea").onchange = e => { filters.area = e.target.value; drawResults(); };
-  $("#fSolo").onchange = e => { filters.solo = e.target.checked; drawResults(); };
-  $("#clear").onclick = () => {
-    Object.assign(filters, { q: "", sport: "", day: "", area: "", solo: false });
-    renderHome();
-  };
-  wireReset();
+  });
+  $$(".day-btn").forEach(b => b.onclick = () => {
+    const d = b.dataset.day;
+    filters.days = filters.days.includes(d) ? filters.days.filter(x => x !== d) : [...filters.days, d];
+    b.classList.toggle("on"); b.setAttribute("aria-pressed", filters.days.includes(d));
+    drawResults();
+  });
+  $("#filterBtn").onclick = openFilters;
+  $("#clearAll").onclick = () => { resetFilters(); renderDiscover(); };
   drawResults();
 }
 
-function matches(c) {
-  const q = filters.q.trim().toLowerCase();
-  if (q) {
-    const text = [c.name, c.sport, c.area, c.tagline, c.about, c.level].join(" ").toLowerCase();
-    if (!q.split(/\s+/).every(word => text.includes(word))) return false;
-  }
-  if (filters.sport && c.sport !== filters.sport) return false;
-  if (filters.day && !clubDays(c).includes(filters.day)) return false;
-  if (filters.area && c.area !== filters.area) return false;
-  if (filters.solo && !c.solo) return false;
-  return true;
-}
-
 function drawResults() {
-  // Promoted clubs first, then brand-new groups, then everything else.
-  const rank = c => c.promoted ? 0 : c.mine ? 1 : 2;
-  const list = allClubs().filter(matches).sort((a, b) => rank(a) - rank(b));
-  const anyFilter = filters.q || filters.sport || filters.day || filters.area || filters.solo;
-
-  $("#count").textContent = `${list.length} club${list.length === 1 ? "" : "s"}${anyFilter ? " match your filters" : " in Singapore"}`;
-  $("#clear").hidden = !anyFilter;
-
+  const list = sortClubs(allClubs().filter(c => matches(c)));
+  $("#count").textContent = plural(list.length, "club");
+  $("#clearAll").hidden = !anyFilter();
+  const n = sheetFilterCount();
+  $("#filterCount").textContent = n; $("#filterCount").hidden = !n;
+  $("#filterBtn").classList.toggle("on", n > 0);
   $("#results").innerHTML = list.length
-    ? `<div class="grid">${list.map(cardHTML).join("")}</div>`
-    : `<div class="empty"><div class="big">🧐</div><h2>No clubs match yet</h2>
-       <p class="muted">Try fewer filters — or be the first and start your own group.</p>
-       <a class="btn btn-primary" href="#/start">➕ Start a group</a></div>`;
+    ? `<div class="cards">${list.map(cardHTML).join("")}</div>`
+    : `<div class="empty"><h2>Nothing here yet</h2><p>Try fewer filters, or start the group you're looking for.</p>
+       <a class="btn btn-main press" href="#/start">Start a group</a></div>`;
+  wireHearts($("#results"));
 }
+
+const STATUS = {
+  joined:      { label: "You're in",                cls: "good" },
+  pay:         { label: "Accepted · pay to finish", cls: "main" },
+  waiting:     { label: "Waiting for approval",     cls: "wait" },
+  trial:       { label: "Trial requested",          cls: "wait" },
+  trialBooked: { label: "Trial booked",             cls: "wait" },
+  declined:    { label: "Not this time",            cls: "muted" }
+};
 
 function cardHTML(c) {
-  const sp = sportOf(c);
-  const m = membership(c.id);
-  const status = c.mine ? `<span class="badge badge-new">Your group</span>`
-    : m ? (m.status === "joined" ? `<span class="badge badge-good">✓ Joined</span>` : `<span class="badge badge-wait">Requested</span>`) : "";
+  const m = state.memberships[c.id];
+  // At most two labels on the picture: Promoted, then your status (or Verified).
+  const labels = [];
+  if (c.promoted) labels.push(`<span class="label label-promo">Promoted</span>`);
+  if (c.mine) labels.push(`<span class="label">Your group</span>`);
+  else if (m && m.status !== "declined") labels.push(m.status === "joined" ? `<span class="label label-good">${ICONS.check} You're in</span>` : `<span class="label label-wait">${STATUS[m.status].label}</span>`);
+  else if (c.verified) labels.push(`<span class="label">${ICONS.check} Verified</span>`);
+  const members = memberList(c);
+  const faces = members.slice(0, 3).map(x => avatar(x.name)).join("");
+  const peopleLine = c.mine && members.length < 3 ? `<b>Brand new group</b> · be one of the first`
+    : c.solo ? `<b>${c.soloThisMonth} people</b> came solo this month` : `<b>${members.length} members</b> · best with a friend`;
+  const art = artBox(c, "card-art", 720, 320, `
+    <div class="card-labels">${labels.slice(0, 2).join("")}</div>
+    <button class="heart ${state.saved.includes(c.id) ? "on" : ""}" data-heart="${esc(c.id)}" aria-label="Save ${esc(c.name)}" aria-pressed="${state.saved.includes(c.id)}">${ICONS.heart}</button>`);
   return `
-    <a class="card ${c.promoted ? "is-promo" : ""}" href="#/club/${encodeURIComponent(c.id)}">
-      <div class="card-top" style="background: linear-gradient(135deg, ${sp.color}, ${sp.color}cc)">
-        <div class="badges">
-          ${c.promoted ? `<span class="badge badge-promo">⚡ Promoted</span>` : ""}
-          ${c.mine ? `<span class="badge badge-new">New</span>` : ""}
-          ${status && !c.mine ? status : ""}
-        </div>
-        <span class="sport-emoji" aria-hidden="true">${sp.emoji}</span>
-        <span class="sport-name">${esc(c.sport)}</span>
-      </div>
+    <a class="club-card" href="#/club/${encodeURIComponent(c.id)}">
+      ${art}
       <div class="card-body">
-        <h3>${esc(c.name)}</h3>
-        <div class="muted small">${esc(c.tagline)}</div>
-        <div class="card-meta">
-          <div>📍 ${esc(c.area)}</div>
-          <div>🗓️ ${clubDays(c).map(d => `<span class="day-pill">${d}</span>`).join(" ")}</div>
-          ${c.solo ? `<div>🙋 Fine to come alone</div>` : ""}
-        </div>
-        <div class="card-foot">
-          <span class="fee">${money(c.fee)}${c.fee ? ` <small>/ month</small>` : ""}</span>
-          <span class="level ${levelClass(c.level)}">${esc(c.level)}</span>
-        </div>
+        <div class="card-title"><h3>${esc(c.name)}</h3>${feeHTML(c.fee)}</div>
+        <div class="card-meta">${esc(sportLabel(c))} · ${esc(c.area)} · ${esc(c.level)}</div>
+        ${dayCircles(c)}
+        <div class="people"><span class="avatars">${faces}</span><span>${peopleLine}</span></div>
       </div>
     </a>`;
 }
-
-/* ================= 2. Club profile ================= */
-function renderClub(id) {
-  const c = findClub(decodeURIComponent(id || ""));
-  if (!c) return notFound();
-  const sp = sportOf(c);
-  const m = membership(c.id);
-
-  let cta;
-  if (c.mine) cta = `<button class="btn btn-dark btn-block" disabled>You organise this group</button>`;
-  else if (m && m.status === "joined") cta = `<a class="btn btn-dark btn-block" href="#/my">✓ You're a member</a>`;
-  else if (m && m.status === "trial") cta = `<a class="btn btn-dark btn-block" href="#/my">⏳ Trial requested</a>`;
-  else if (m && m.status === "pay") cta = `<a class="btn btn-primary btn-block" href="#/join/${c.id}/pay">Finish payment</a>`;
-  else cta = `<a class="btn btn-primary btn-block" href="#/join/${encodeURIComponent(c.id)}">Request to join</a>`;
-
-  app.innerHTML = `
-    <a class="back" href="#/">← All clubs</a>
-    <section class="profile-hero" style="background: linear-gradient(120deg, ${sp.color}, ${sp.color}b3)">
-      <div class="emoji-tile" aria-hidden="true">${sp.emoji}</div>
-      <div>
-        <div class="badges">
-          ${c.promoted ? `<span class="badge badge-promo">⚡ Promoted</span>` : ""}
-          ${c.mine ? `<span class="badge badge-new">New group</span>` : ""}
-          <span class="badge" style="background:rgba(0,0,0,.22);color:#fff">${esc(c.sport)}</span>
-        </div>
-        <h1>${esc(c.name)}</h1>
-        <p>${esc(c.tagline)} · 📍 ${esc(c.area)} · 👥 ${c.members} members</p>
-      </div>
-    </section>
-
-    <div class="profile-layout">
-      <div>
-        <div class="panel">
-          <h2>About</h2>
-          <p>${esc(c.about)}</p>
-          <div class="facts">
-            <div class="fact"><div class="label">Level</div><div class="value">${esc(c.level)}</div></div>
-            <div class="fact"><div class="label">Membership</div><div class="value">${money(c.fee)}${c.fee ? " / month" : ""}</div></div>
-            <div class="fact"><div class="label">Running for</div><div class="value">${c.years === 0 ? "Brand new" : c.years + (c.years === 1 ? " year" : " years")}</div></div>
-            <div class="fact"><div class="label">Members</div><div class="value">${c.members}</div></div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <h2>🗓️ Weekly sessions</h2>
-          <table class="sessions">
-            ${c.sessions.map(s => `<tr><td><span class="day-pill">${s.day}</span></td><td><b>${esc(s.time)}</b></td><td class="muted">${esc(s.place)}</td></tr>`).join("")}
-          </table>
-        </div>
-
-        <div class="panel">
-          <h2>🏅 Coach qualifications</h2>
-          <p style="margin:0">${esc(c.coach)}</p>
-        </div>
-
-        <div class="panel">
-          <h2>✅ How joining works</h2>
-          ${c.trial
-            ? `<p class="muted">This club asks new members to do a trial first. You won't pay anything until you've been accepted.</p>
-               <ol class="steps">${c.trial.map(s => `<li>${esc(s)}</li>`).join("")}</ol>`
-            : `<div class="callout good"><span class="ico">👍</span><div><b>No trial needed.</b> Send a request and you can come to the next session${c.fee ? " once you've paid the first month" : ""}.</div></div>`}
-        </div>
-
-        <div class="panel">
-          <h2>🙋 Coming alone?</h2>
-          <div class="callout ${c.solo ? "good" : "warn"}"><span class="ico">${c.solo ? "💚" : "ℹ️"}</span>
-            <div><b>${c.solo ? "Totally fine to come alone." : "Possible, but read this first."}</b> ${esc(c.soloNote)}</div></div>
-        </div>
-      </div>
-
-      <aside class="panel join-box">
-        <div class="muted small">Monthly fee</div>
-        <div class="price">${money(c.fee)}</div>
-        <p class="muted small">${c.fee ? "Billed monthly. Cancel anytime." : "No membership fee."}</p>
-        <div class="card-meta" style="margin-bottom:16px">
-          <div>📶 ${esc(c.level)}</div>
-          <div>🗓️ ${clubDays(c).join(", ")}</div>
-          <div>${c.trial ? "🧪 Trial required first" : "⚡ Join straight away"}</div>
-        </div>
-        ${cta}
-      </aside>
-    </div>
-
-    <div class="mobile-join">
-      <div><b>${money(c.fee)}</b>${c.fee ? `<span class="muted small"> / month</span>` : ""}</div>
-      <div style="flex:1;max-width:220px">${cta}</div>
-    </div>`;
+function dayCircles(c) {
+  const on = clubDays(c);
+  return `<div class="days" aria-label="Meets ${on.join(", ")}">${DAYS.map(d => `<span class="${on.includes(d) ? "on" : ""}">${d[0]}</span>`).join("")}</div>`;
 }
 
-/* ================= 3. Join flow ================= */
-function renderJoin(id, step) {
-  const c = findClub(decodeURIComponent(id || ""));
-  if (!c) return notFound();
-  if (c.mine) return go(`#/club/${c.id}`);
-  const m = membership(c.id);
+function toggleSave(id) {
+  const on = !state.saved.includes(id);
+  state.saved = on ? [...state.saved, id] : state.saved.filter(x => x !== id);
+  saveState();
+  toast(on ? "Saved to My clubs" : "Removed from saved");
+  return on;
+}
+function wireHearts(root) {
+  $$("[data-heart]", root).forEach(b => b.onclick = e => {
+    e.preventDefault(); e.stopPropagation();
+    const on = toggleSave(b.dataset.heart);
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", on);
+    b.classList.remove("pop"); void b.offsetWidth; b.classList.add("pop");
+  });
+}
 
+function openFilters() {
+  const draft = { ...filters };
+  const areas = Array.from(new Set([...AREAS, ...allClubs().map(c => c.area)])).sort();
+  const chipSet = (key, options) => options.map(o => `<button class="chip" data-key="${key}" data-val="${esc(o.id)}">${esc(o.label)}</button>`).join("");
+  openSheet(`
+    <h2>Filters</h2>
+    <div class="sheet-section"><div class="sheet-label">Area</div>
+      <select class="input" id="fArea"><option value="">Anywhere in Singapore</option>${areas.map(a => `<option ${draft.area === a ? "selected" : ""}>${esc(a)}</option>`).join("")}</select></div>
+    <div class="sheet-section"><div class="sheet-label">Price per month</div>
+      <div class="chips">${chipSet("price", [{ id: "", label: "Any" }, ...PRICES])}</div></div>
+    <div class="sheet-section"><div class="sheet-label">Level</div>
+      <div class="chips">${chipSet("level", [{ id: "", label: "Any" }, ...LEVELS.map(l => ({ id: l, label: l }))])}</div></div>
+    <div class="sheet-section">
+      <label class="switch-row"><span><b>Fine to come alone</b><small>Come solo, it's fine. These clubs look after newcomers.</small></span>
+        <span class="switch"><input type="checkbox" id="fSolo" ${draft.solo ? "checked" : ""}><span></span></span></label></div>
+    <div class="sheet-actions">
+      <button class="btn btn-ghost press" id="fReset">Reset</button>
+      <button class="btn btn-main press" id="fApply"></button>
+    </div>`, sheet => {
+    const refresh = () => {
+      const n = allClubs().filter(c => matches(c, draft)).length;
+      $("#fApply", sheet).textContent = n ? `Show ${plural(n, "club")}` : "No clubs match";
+      $$(".chip", sheet).forEach(ch => ch.classList.toggle("on", draft[ch.dataset.key] === ch.dataset.val));
+    };
+    $$(".chip", sheet).forEach(ch => ch.onclick = () => { draft[ch.dataset.key] = ch.dataset.val; refresh(); });
+    $("#fArea", sheet).onchange = e => { draft.area = e.target.value; refresh(); };
+    $("#fSolo", sheet).onchange = e => { draft.solo = e.target.checked; refresh(); };
+    $("#fReset", sheet).onclick = () => {
+      Object.assign(draft, { area: "", price: "", level: "", solo: false });
+      $("#fArea", sheet).value = ""; $("#fSolo", sheet).checked = false; refresh();
+    };
+    $("#fApply", sheet).onclick = () => {
+      Object.assign(filters, { area: draft.area, price: draft.price, level: draft.level, solo: draft.solo });
+      closeSheet(); drawResults();
+    };
+    refresh();
+  });
+}
+
+/* ================= 2. Club page ================= */
+const VIBES = [{ max: 34, name: "Casual", note: "Relaxed and social. Nobody's keeping score." },
+  { max: 67, name: "Structured", note: "Proper sessions with drills, but still friendly." },
+  { max: 101, name: "Competitive", note: "Serious training. Expect to be pushed." }];
+function vibeOf(c) { return VIBES.find(v => c.vibe < v.max); }
+
+// The joining steps for a club, marked done / now depending on where you are.
+function joinSteps(c, m) {
+  const st = m ? m.status : null;
+  const accepted = ["pay", "joined"].includes(st);
+  let steps;
+  if (c.type === "open") {
+    steps = [["Tap \"Join now\"", !!st]];
+    if (c.fee) steps.push([`Pay the first month (${money(c.fee)})`, st === "joined"]);
+    steps.push(["You're in. Come to the next session", st === "joined"]);
+  } else if (c.type === "approval") {
+    steps = [["Send a short request", !!st], [`${firstName(c.organiser.name)} reviews it, usually within 2 days`, accepted]];
+    if (c.fee) steps.push([`Once accepted, pay the first month (${money(c.fee)})`, st === "joined"]);
+    steps.push(["You're in", st === "joined"]);
+  } else {
+    const t = c.trialSteps || ["Come to one trial session", "Organiser confirms your spot"];
+    steps = [["Request a trial", !!st], ...t.map(s => [s, accepted])];
+    if (c.fee) steps.push([`Once accepted, pay the first month (${money(c.fee)})`, st === "joined"]);
+    steps.push(["You're in", st === "joined"]);
+  }
+  if (st === "declined") return steps.map(s => `<li>${esc(s[0])}</li>`).join("");
+  const nowIdx = steps.findIndex(s => !s[1]);
+  return steps.map((s, i) => `<li class="${s[1] ? "done" : st && i === nowIdx ? "now" : ""}">${esc(s[0])}</li>`).join("");
+}
+
+function joinButton(c) {
+  const m = state.memberships[c.id];
+  const id = encodeURIComponent(c.id);
+  if (c.mine) return `<a class="btn btn-ink press" href="#/run/${id}">Manage your group</a>`;
+  if (!m || m.status === "declined") return `<a class="btn btn-main press" href="#/join/${id}">${JOIN_TYPES[c.type].button}</a>`;
+  if (m.status === "pay") return `<a class="btn btn-main press" href="#/join/${id}/pay">Finish payment</a>`;
+  if (m.status === "joined") return `<a class="btn btn-good press" href="#/my">${ICONS.check} You're in</a>`;
+  if (m.status === "trialBooked") return `<span class="btn btn-wait">Trial booked · ${esc(m.trialDate || "")}</span>`;
+  return `<span class="btn btn-wait">${STATUS[m.status].label}</span>`;
+}
+
+function renderClub(id) {
+  const c = findClub(id);
+  if (!c) return notFound();
+  const m = state.memberships[c.id];
+  const next = nextSession(c);
+  const members = memberList(c);
+  const vibe = vibeOf(c);
+  const saved = state.saved.includes(c.id);
+  app.className = "flush has-bar";
+
+  const badges = [];
+  if (c.promoted) badges.push(`<span class="badge-btn" style="background:var(--ink);color:#fff;box-shadow:none">Promoted</span>`);
+  if (c.verified) badges.push(`<button class="badge-btn verified" data-info="verified">${ICONS.shield} Verified club <span class="i">i</span></button>`);
+  if (c.certifiedCoach) badges.push(`<button class="badge-btn coach" data-info="coach">${ICONS.medal} Certified coach <span class="i">i</span></button>`);
+  badges.push(`<button class="badge-btn" data-info="type">${JOIN_TYPES[c.type].label} <span class="i">i</span></button>`);
+
+  const soloBox = c.solo
+    ? `<div class="solo-box"><span class="avatars">${members.slice(3, 6).map(x => avatar(x.name)).join("")}</span>
+        <div><b>Come solo, it's fine</b><span>${c.mine ? "The organiser welcomes people coming on their own." : `${c.soloThisMonth} people came solo this month. Someone will say hi.`}</span></div></div>`
+    : `<div class="solo-box meh"><div><b>Best with a friend</b><span>Most people come with a mate or already know the sport.</span></div></div>`;
+
+  // If the organiser is also a coach, show them once.
+  const orgCoach = (c.coaches || []).find(k => k.name === c.organiser.name);
+  const people = [`<div class="person-row">${avatar(c.organiser.name, "av-lg")}<div><div class="name">${esc(c.organiser.name)}</div><div class="role">Organiser${orgCoach ? ` · ${esc(orgCoach.role)}` : ""}${c.mine ? "" : ` · ${c.years} year${c.years === 1 ? "" : "s"} running`}</div>${orgCoach && orgCoach.cert ? `<div class="cert">${icon(ICONS.medal, 14)} ${esc(orgCoach.cert)}</div>` : ""}<p>"${esc(c.organiser.intro)}"</p></div></div>`]
+    .concat((c.coaches || []).filter(k => k.name !== c.organiser.name).map(k =>
+      `<div class="person-row">${avatar(k.name, "av-lg")}<div><div class="name">${esc(k.name)}</div><div class="role">${esc(k.role)}</div>${k.cert ? `<div class="cert">${icon(ICONS.medal, 14)} ${esc(k.cert)}</div>` : `<p class="muted">No coaching certificate listed.</p>`}</div></div>`));
+
+  const firstPay = { open: "When you join", approval: "After you're accepted", trial: "After your trial, once accepted" }[c.type];
+
+  app.innerHTML = `
+    ${artBox(c, "hero-art", 900, 640, `
+      <div class="hero-btns">
+        <button class="round-btn" id="backBtn" aria-label="Back">${ICONS.back}</button>
+        <div class="hero-right">
+          <button class="round-btn" id="shareTop" aria-label="Share with a friend">${ICONS.share}</button>
+          <button class="round-btn heart-btn ${saved ? "on" : ""}" id="saveBtn" aria-label="Save" aria-pressed="${saved}">${ICONS.heart}</button>
+        </div>
+      </div>`)}
+    <div class="club-head">
+      <h1>${esc(c.name)}</h1>
+      <div class="sub">${esc(sportLabel(c))} · ${esc(c.area)} · ${c.fee ? money(c.fee) + "/month" : "Free"}</div>
+      <div class="badges">${badges.join("")}</div>
+    </div>
+
+    <div class="facts">
+      <div class="fact"><div class="k">Level</div><div class="v">${esc(c.level)}</div></div>
+      <div class="fact"><div class="k">Next session</div><div class="v">${next ? esc(next.label) : "No sessions"}</div></div>
+      <div class="fact"><div class="k">Members</div><div class="v">${members.length}${c.mine ? " so far" : ""}</div></div>
+    </div>
+
+    <div class="section"><h2>Weekly sessions</h2>
+      <div class="panel">${c.sessions.slice().sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day)).map(s => `
+        <div class="session-row"><div class="session-day">${s.day}</div>
+          <div><div class="t">${timeRange(s)}</div><div class="p">${esc(s.place)}</div></div>
+          ${next && next.session === s ? `<span class="next-tag">Next</span>` : ""}</div>`).join("")}</div>
+    </div>
+
+    <div class="section"><h2>The vibe</h2>
+      <div class="panel">
+        <div class="vibe-track"><span class="vibe-dot" style="left:${Math.min(96, Math.max(4, c.vibe))}%"></span></div>
+        <div class="vibe-labels">${VIBES.map(v => v === vibe ? `<b>${v.name}</b>` : `<span>${v.name}</span>`).join("")}</div>
+        <div class="vibe-note">${esc(vibe.note)}</div>
+      </div>
+    </div>
+
+    <div class="section"><h2>How joining works</h2>
+      <div class="panel">
+        <div class="join-type">${JOIN_TYPES[c.type].label}</div>
+        <ol class="steps">${joinSteps(c, m)}</ol>
+        ${m && m.status === "declined" ? `<div class="note" style="margin-top:10px"><span>The club said <b>not this time</b>. You can ask again later.</span></div>` : ""}
+        ${soloBox}
+      </div>
+    </div>
+
+    <div class="section"><h2>About</h2><div class="panel"><p>${esc(c.about)}</p></div></div>
+
+    <div class="section"><h2>Coaches and organiser</h2><div class="panel">${people.join("")}</div></div>
+
+    <div class="section"><h2>Reviews <span class="sample-tag">Samples</span></h2>
+      ${c.reviews && c.reviews.length
+        ? `<div class="reviews">${c.reviews.map(rv => `<div class="review"><div class="review-top">${avatar(rv.name)}<b>${esc(rv.name)}</b><span class="stars" aria-label="${rv.stars} out of 5">${"★".repeat(rv.stars)}${"☆".repeat(5 - rv.stars)}</span></div><p>"${esc(rv.text)}"</p></div>`).join("")}</div>`
+        : `<div class="panel muted">No reviews yet. It's a brand-new group.</div>`}
+    </div>
+
+    <div class="section"><h2>Fees</h2>
+      <div class="panel">
+        <table class="fee-table">
+          <tr><td>Monthly fee</td><td>${c.fee ? money(c.fee) : "Free"}</td></tr>
+          ${c.fee ? `<tr><td>First payment</td><td>${firstPay}</td></tr><tr><td>Cancel</td><td>Anytime, from next month</td></tr>` : `<tr><td>Payment</td><td>Nothing to pay</td></tr>`}
+          <tr><td>Trial</td><td>${c.type === "trial" ? "Required, free" : "Not needed"}</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <button class="btn btn-ghost btn-block press" id="shareBtn">${icon(ICONS.share, 18)} Share with a friend</button>`;
+
+  $("#bottomBar").innerHTML = `<div class="bottom-bar"><div class="price">${feeHTML(c.fee)}<small>${c.fee ? "per month" : "no fee"}</small></div>${joinButton(c)}</div>`;
+
+  $("#backBtn").onclick = () => { if (navCount > 0) history.back(); else go("#/"); };
+  $("#saveBtn").onclick = e => { const on = toggleSave(c.id); e.currentTarget.classList.toggle("on", on); e.currentTarget.setAttribute("aria-pressed", on); };
+  $("#shareBtn").onclick = () => openShare(c);
+  $("#shareTop").onclick = () => openShare(c);
+  $$("[data-info]").forEach(b => b.onclick = () => openInfo(b.dataset.info, c));
+}
+
+function openInfo(kind, c) {
+  const text = {
+    verified: [`${icon(ICONS.shield, 22, "var(--good)")} Verified club`,
+      `<ul class="info-list"><li>ACCA met the organiser in person.</li><li>We checked the venue, and that sessions happen when listed.</li><li>The club has run for at least 6 months.</li></ul><p class="muted small" style="margin-bottom:16px">In this demo, badges are pretend.</p>`],
+    coach: [`${icon(ICONS.medal, 22, "#2E5C8A")} Certified coach`,
+      `<ul class="info-list"><li>At least one coach holds a recognised coaching or fitness certificate.</li><li>ACCA has seen a copy.</li>${(c.coaches || []).filter(k => k.cert).map(k => `<li><b>${esc(k.name)}:</b> ${esc(k.cert)}</li>`).join("")}</ul><p class="muted small" style="margin-bottom:16px">In this demo, badges are pretend.</p>`],
+    type: [JOIN_TYPES[c.type].label, `<p style="margin-bottom:12px">${esc(JOIN_TYPES[c.type].blurb)}</p>
+      <ul class="info-list"><li><b>Open club:</b> join straight away.</li><li><b>Approval club:</b> the organiser says yes first.</li><li><b>Trial club:</b> try a session first, then they decide.</li></ul>`]
+  }[kind];
+  openSheet(`<h2 style="display:flex;gap:8px;align-items:center">${text[0]}</h2>${text[1]}<button class="btn btn-main btn-block press" data-close>Got it</button>`);
+}
+
+function openShare(c) {
+  const next = nextSession(c);
+  const link = location.href.split("#")[0] + "#/club/" + encodeURIComponent(c.id);
+  openSheet(`
+    <h2>Share with a friend</h2>
+    <div class="share-card">
+      ${artBox(c, "", 720, 300)}
+      <div class="body">
+        <div class="row"><h3>${esc(c.name)}</h3>${feeHTML(c.fee)}</div>
+        <div class="meta">${esc(sportLabel(c))} · ${esc(c.area)} · ${esc(c.level)}</div>
+        ${dayCircles(c)}
+        <div class="foot"><span>${next ? "Next: " + esc(next.label) : ""}</span><span class="wordmark">ACCA</span></div>
+      </div>
+    </div>
+    <input class="input" id="shareLink" readonly value="${esc(link)}" aria-label="Link to this club" style="margin-bottom:10px">
+    <div class="sheet-actions">
+      <button class="btn btn-ghost press" id="copyBtn">Copy link</button>
+      ${navigator.share ? `<button class="btn btn-main press" id="nativeShare">Share…</button>` : `<button class="btn btn-main press" data-close>Done</button>`}
+    </div>`, s => {
+    $("#copyBtn", s).onclick = async () => {
+      try { await navigator.clipboard.writeText(link); toast("Link copied"); }
+      catch (e) { const i = $("#shareLink", s); i.select(); try { document.execCommand("copy"); toast("Link copied"); } catch (e2) { toast("Select the link to copy it"); } }
+    };
+    const ns = $("#nativeShare", s);
+    if (ns) ns.onclick = () => navigator.share({ title: c.name, text: `Come with me to ${c.name}?`, url: link }).catch(() => {});
+  });
+}
+
+/* ================= 3. Joining ================= */
+function miniClub(c) {
+  return `<div class="mini-club">${artBox(c, "thumb", 200, 160)}<div><b>${esc(c.name)}</b><span>${esc(sportLabel(c))} · ${esc(c.area)} · ${c.fee ? money(c.fee) + "/mo" : "Free"}</span></div></div>`;
+}
+
+function renderJoin(id, step) {
+  const c = findClub(id);
+  if (!c) return notFound();
+  const cid = encodeURIComponent(c.id);
+  if (c.mine) return go(`#/club/${cid}`);
+  const m = state.memberships[c.id];
   if (step === "pay") return renderPay(c, m);
   if (step === "done") return renderDone(c, m);
-  if (m) return go(m.status === "pay" ? `#/join/${c.id}/pay` : `#/join/${c.id}/done`);
+  if (m && m.status !== "declined") return go(`#/join/${cid}/${m.status === "pay" ? "pay" : "done"}`);
 
-  const steps = c.trial || !c.fee ? 2 : 3;
-  const sp = sportOf(c);
+  const btnText = c.type === "trial" ? "Request a trial" : c.type === "approval" ? "Send request" : c.fee ? "Continue to payment" : "Join now";
+  const after = c.type === "trial" ? "No payment now. You'll pay only after your trial, if they accept you."
+    : c.type === "approval" ? `No payment now. You'll pay only once ${firstName(c.organiser.name)} says yes.`
+    : c.fee ? `Next: pay the first month (${money(c.fee)}).` : "It's free. You're in straight away.";
+
   app.innerHTML = `
-    <div class="narrow">
-      <a class="back" href="#/club/${c.id}">← Back to club</a>
-      ${stepper(1, steps)}
-      <div class="panel">
-        <h1>Request to join</h1>
-        <div class="mini-club"><div class="tile" style="background:${sp.color}22">${sp.emoji}</div>
-          <div><b>${esc(c.name)}</b><div class="muted small">${esc(c.area)} · ${money(c.fee)}${c.fee ? "/month" : ""} · ${esc(c.level)}</div></div></div>
-        <form id="joinForm" novalidate>
-          <div class="field"><label for="jName">Your name</label>
-            <input class="input" id="jName" autocomplete="name" placeholder="e.g. Alex Tan"><span class="err">Please enter your name.</span></div>
-          <div class="row2">
-            <div class="field"><label for="jEmail">Email</label>
-              <input class="input" id="jEmail" type="email" autocomplete="email" placeholder="you@example.com"><span class="err">Please enter a valid email.</span></div>
-            <div class="field"><label for="jPhone">Mobile <span class="muted">(optional)</span></label>
-              <input class="input" id="jPhone" type="tel" placeholder="8123 4567"></div>
-          </div>
-          <div class="field"><label for="jExp">Your experience with ${esc(c.sport.toLowerCase())}</label>
-            <select id="jExp"><option>Totally new</option><option>Played a little</option><option>Played regularly before</option><option>Experienced / competitive</option></select></div>
-          <div class="field"><label class="check"><input type="checkbox" id="jSolo" checked> I'm coming on my own — please introduce me to people</label></div>
-          <div class="field"><label for="jMsg">Message to the organiser <span class="muted">(optional)</span></label>
-            <textarea id="jMsg" placeholder="Anything they should know? Injuries, questions, goals…"></textarea></div>
-          <button class="btn btn-primary btn-block" type="submit">${c.trial ? "Request a trial" : c.fee ? "Continue to payment" : "Send request"}</button>
-          <p class="muted small" style="text-align:center;margin-top:10px">${c.trial ? "No payment now — the club will confirm your trial first." : c.fee ? "Next: confirm your first month's fee." : "This club is free."}</p>
-        </form>
+    <a class="back-link" href="#/club/${cid}">${ICONS.back} Back</a>
+    <h1 class="page-title">${c.type === "trial" ? "Request a trial" : c.type === "approval" ? "Request to join" : "Join now"}</h1>
+    ${miniClub(c)}
+    <form id="joinForm" novalidate>
+      <div class="field"><label for="jName">Your name</label>
+        <input class="input" id="jName" autocomplete="name" placeholder="e.g. Alex Tan"><span class="err">Add your name so they know who's coming.</span></div>
+      <div class="field"><label for="jEmail">Email</label>
+        <input class="input" id="jEmail" type="email" autocomplete="email" placeholder="you@example.com"><span class="err">That email doesn't look right.</span></div>
+      <div class="field"><label for="jPhone">Mobile <span class="opt">(optional)</span></label>
+        <input class="input" id="jPhone" type="tel" inputmode="tel" placeholder="8123 4567"></div>
+      <div class="field"><label for="jExp">Played ${esc(sportLabel(c).toLowerCase())} before?</label>
+        <select class="input" id="jExp"><option>Never, totally new</option><option>A little</option><option>Yes, regularly</option><option>Yes, competitively</option></select></div>
+      <div class="field"><label class="switch-row"><span><b>I'm coming solo</b><small>We'll ask someone to say hi.</small></span>
+        <span class="switch"><input type="checkbox" id="jSolo" checked><span></span></span></label></div>
+      <div class="field"><label for="jNote">Note to ${esc(firstName(c.organiser.name))} <span class="opt">(optional)</span></label>
+        <textarea class="input" id="jNote" maxlength="200" placeholder="Anything they should know?"></textarea></div>
+      <div class="form-actions">
+        <button class="btn btn-main btn-block press" type="submit">${btnText}</button>
+        <p class="muted small" style="text-align:center">${after}</p>
       </div>
-    </div>`;
+    </form>`;
 
   $("#joinForm").onsubmit = e => {
     e.preventDefault();
-    const name = $("#jName").value.trim();
-    const email = $("#jEmail").value.trim();
-    const okName = name.length > 1;
-    const okEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    const name = $("#jName").value.trim(), email = $("#jEmail").value.trim();
+    const okName = name.length > 1, okEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
     $("#jName").closest(".field").classList.toggle("invalid", !okName);
     $("#jEmail").closest(".field").classList.toggle("invalid", !okEmail);
     if (!okName || !okEmail) { (okName ? $("#jEmail") : $("#jName")).focus(); return; }
-
-    const status = c.trial ? "trial" : c.fee ? "pay" : "joined";
-    state.memberships[c.id] = { status, date: today(), name, email, exp: $("#jExp").value, solo: $("#jSolo").checked };
+    const status = c.type === "trial" ? "trial" : c.type === "approval" ? "waiting" : c.fee ? "pay" : "joined";
+    state.memberships[c.id] = { status, name, email, exp: $("#jExp").value, solo: $("#jSolo").checked, note: $("#jNote").value.trim(), date: todayLabel() };
+    if (status === "joined") Object.assign(state.memberships[c.id], { joinedMonth: thisMonth(), paidOn: todayLabel(), justJoined: true });
     saveState();
-    go(status === "pay" ? `#/join/${c.id}/pay` : `#/join/${c.id}/done`);
+    go(`#/join/${cid}/${status === "pay" ? "pay" : "done"}`);
   };
-}
-
-function stepper(at, total) {
-  return `<div class="stepper" aria-label="Step ${at} of ${total}">${Array.from({ length: total }, (_, i) => `<div class="${i < at ? "done" : ""}"></div>`).join("")}</div>`;
 }
 
 function renderPay(c, m) {
-  if (!m) return go(`#/join/${c.id}`);
-  if (m.status !== "pay") return go(`#/join/${c.id}/done`); // joined, or still waiting on a trial
-  const sp = sportOf(c);
+  const cid = encodeURIComponent(c.id);
+  if (!m || m.status === "declined") return go(`#/join/${cid}`);
+  if (m.status !== "pay") return go(`#/join/${cid}/done`); // still waiting, or already in
   app.innerHTML = `
-    <div class="narrow">
-      <a class="back" href="#/club/${c.id}">← Back to club</a>
-      ${stepper(2, 3)}
-      <div class="panel">
-        <div class="demo-label">⚠️ Demo only — no real payment</div>
-        <h1>Confirm your membership</h1>
-        <div class="mini-club"><div class="tile" style="background:${sp.color}22">${sp.emoji}</div>
-          <div><b>${esc(c.name)}</b><div class="muted small">For ${esc(m.name)}</div></div></div>
-        <table class="summary">
-          <tr><td>First month's membership</td><td>${money(c.fee)}</td></tr>
-          <tr><td>ClubFinder booking fee</td><td>S$0</td></tr>
-          <tr class="total"><td>Total today</td><td>${money(c.fee)}</td></tr>
-        </table>
-        <div class="label" style="font-weight:700">Pay with</div>
-        <div class="pay-methods" role="radiogroup">
-          <label><input type="radio" name="pm" value="PayNow" checked><span><b>📱</b>PayNow</span></label>
-          <label><input type="radio" name="pm" value="Card"><span><b>💳</b>Card</span></label>
-          <label><input type="radio" name="pm" value="Wallet"><span><b>👛</b>Wallet</span></label>
-        </div>
-        <div class="callout info" style="margin-bottom:16px"><span class="ico">🔒</span>
-          <div class="small">This is a prototype. No card details are asked for and no money is taken. Pressing the button just pretends the payment worked.</div></div>
-        <button class="btn btn-primary btn-block" id="payBtn">Pay ${money(c.fee)} (demo)</button>
-        <button class="btn btn-ghost btn-block" id="payLater" style="margin-top:10px">Pay later</button>
+    <a class="back-link" href="#/club/${cid}">${ICONS.back} Back</a>
+    <div class="demo-label">Demo only · no real payment</div>
+    <h1 class="page-title">${c.type === "open" ? "Last step" : "You're accepted!"}</h1>
+    <p class="page-sub">${c.type === "open" ? "Pay the first month and you're in." : `${esc(firstName(c.organiser.name))} said yes. Pay the first month to finish joining.`}</p>
+    ${miniClub(c)}
+    <div class="panel" style="margin-bottom:16px">
+      <table class="fee-table">
+        <tr><td>First month</td><td>${money(c.fee)}</td></tr>
+        <tr><td>Booking fee</td><td>S$0</td></tr>
+        <tr class="total"><td>Total today</td><td>${money(c.fee)}</td></tr>
+      </table>
+    </div>
+    <div class="field"><span class="label">Pay with</span>
+      <div class="pay-methods" role="radiogroup" aria-label="Payment method">
+        <label><input type="radio" name="pm" value="PayNow" checked><span>PayNow</span></label>
+        <label><input type="radio" name="pm" value="Card"><span>Card</span></label>
+        <label><input type="radio" name="pm" value="Wallet"><span>Wallet</span></label>
       </div>
+    </div>
+    <div class="note" style="margin-bottom:16px"><span><b>This is pretend.</b> No card details are asked for and no money moves. The button just acts as if payment worked.</span></div>
+    <div class="form-actions">
+      <button class="btn btn-main btn-block press" id="payBtn">Pay ${money(c.fee)} (demo)</button>
+      <button class="btn btn-ghost btn-block press" id="payLater">Pay later</button>
     </div>`;
   $("#payBtn").onclick = () => {
-    const b = $("#payBtn");
-    b.disabled = true; b.textContent = "Processing (pretend)…";
+    const b = $("#payBtn"); b.disabled = true; b.textContent = "Paying (pretend)…";
     setTimeout(() => {
-      state.memberships[c.id] = { ...m, status: "joined", method: $("input[name=pm]:checked").value, paidOn: today() };
+      state.memberships[c.id] = { ...state.memberships[c.id], status: "joined", method: $("input[name=pm]:checked").value, paidOn: todayLabel(), joinedMonth: thisMonth(), justJoined: true };
       saveState();
-      go(`#/join/${c.id}/done`);
-    }, 900);
+      go(`#/join/${cid}/done`);
+    }, 800);
   };
-  $("#payLater").onclick = () => { toast("Saved — finish payment from My clubs"); go("#/my"); };
+  $("#payLater").onclick = () => { toast("Saved. Finish payment from My clubs"); go("#/my"); };
 }
 
 function renderDone(c, m) {
-  if (!m) return go(`#/join/${c.id}`);
-  if (m.status === "pay") return go(`#/join/${c.id}/pay`);
-  const trial = m.status === "trial";
-  const first = c.sessions[0];
-  app.innerHTML = `
-    <div class="narrow">
-      ${stepper(c.trial || !c.fee ? 2 : 3, c.trial || !c.fee ? 2 : 3)}
-      <div class="panel success">
-        <div class="burst ${trial ? "trial" : ""}">${trial ? "⏳" : "🎉"}</div>
-        <h1>${trial ? "Trial requested" : "You're in!"}</h1>
-        <p class="muted">${trial
-          ? `${esc(c.name)} will get in touch at <b>${esc(m.email)}</b> to book your trial. You won't pay anything until they accept you.`
-          : `Welcome to ${esc(c.name)}, ${esc(m.name.split(" ")[0])}. ${c.fee ? `Your first month (${money(c.fee)}) is paid — pretend, of course.` : "This club is free."}`}</p>
-        ${trial
-          ? `<div class="panel" style="text-align:left;background:var(--bg);box-shadow:none"><b>What happens next</b><ol class="steps" style="margin-top:8px">${c.trial.map(s => `<li>${esc(s)}</li>`).join("")}</ol></div>`
-          : `<div class="callout good" style="text-align:left"><span class="ico">📅</span><div><b>Your next session:</b> ${first.day}, ${esc(first.time)}<br><span class="small">${esc(first.place)}</span>${m.solo ? `<br><span class="small">We've told the organiser you're coming alone, so someone will say hi. 👋</span>` : ""}</div></div>`}
-        <div class="actions">
-          <a class="btn btn-dark" href="#/my">See my clubs</a>
-          <a class="btn btn-ghost" href="#/">Find more clubs</a>
-        </div>
-      </div>
+  const cid = encodeURIComponent(c.id);
+  if (!m || m.status === "declined") return go(`#/join/${cid}`);
+  if (m.status === "pay") return go(`#/join/${cid}/pay`);
+  const next = nextSession(c);
+  if (m.status === "joined") {
+    app.innerHTML = `<div class="result">
+      <div class="burst">${ICONS.party}</div>
+      <h1>You're in!</h1>
+      <p>Welcome to ${esc(c.name)}, ${esc(firstName(m.name))}.${c.fee ? " First month paid (pretend)." : ""}</p>
+      ${next ? `<div class="panel"><div class="muted small">Your first session</div><div style="font-weight:700;font-size:var(--t-l);margin:2px 0">${esc(next.label)}</div><div class="muted small">${esc(next.session.place)}</div>
+        ${m.solo ? `<div class="solo-box" style="margin-top:12px"><div><b>Coming solo?</b><span>We've told ${esc(firstName(c.organiser.name))}, so someone will say hi.</span></div></div>` : ""}</div>` : ""}
+      <div class="form-actions"><a class="btn btn-main press" href="#/my">See my clubs</a><a class="btn btn-ghost press" href="#/">Find more clubs</a></div>
     </div>`;
-}
-
-/* ================= 4. Start a group ================= */
-function renderStart() {
-  app.innerHTML = `
-    <div class="narrow">
-      <div class="panel">
-        <h1>Start a group ➕</h1>
-        <p class="muted">Can't find your sport, area or time? Start your own. It'll show up on the main page straight away.</p>
-        <form id="startForm" novalidate>
-          <div class="field"><label for="gName">Group name</label>
-            <input class="input" id="gName" maxlength="50" placeholder="e.g. Punggol Sunset Runners"><span class="err">Please give your group a name.</span></div>
-          <div class="row2">
-            <div class="field"><label for="gSport">Sport</label>
-              <select id="gSport">${Object.keys(SPORTS).map(s => `<option>${s}</option>`).join("")}</select></div>
-            <div class="field"><label for="gArea">Area</label>
-              <select id="gArea">${AREAS.map(a => `<option>${a}</option>`).join("")}</select></div>
-          </div>
-          <div class="field" id="daysField"><span class="label">Meeting days</span>
-            <div class="day-picks">${DAYS.map(d => `<label><input type="checkbox" value="${d}"><span>${d}</span></label>`).join("")}</div>
-            <span class="err">Pick at least one day.</span></div>
-          <div class="row2">
-            <div class="field"><label for="gStart">Starts</label><input class="input" id="gStart" type="time" value="19:00"></div>
-            <div class="field"><label for="gEnd">Ends</label><input class="input" id="gEnd" type="time" value="20:30"><span class="err">End time must be after the start.</span></div>
-          </div>
-          <div class="field"><label for="gPlace">Where you meet</label>
-            <input class="input" id="gPlace" maxlength="60" placeholder="e.g. Punggol Waterway Park, main entrance"><span class="err">Please say where you meet.</span></div>
-          <div class="row2">
-            <div class="field"><label for="gFee">Monthly fee (S$)</label>
-              <input class="input" id="gFee" type="number" min="0" max="500" step="1" value="0"><span class="hint">Use 0 for a free group.</span><span class="err">Enter a number from 0 to 500.</span></div>
-            <div class="field"><label for="gLevel">Level</label>
-              <select id="gLevel">${LEVELS.map(l => `<option ${l === "All levels" ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-          </div>
-          <div class="field"><label for="gAbout">About your group</label>
-            <textarea id="gAbout" maxlength="400" placeholder="What will you do? Who is it for?"></textarea><span class="err">Add a sentence or two about your group.</span></div>
-          <div class="field"><label class="check"><input type="checkbox" id="gSolo" checked> People are welcome to come alone</label></div>
-          <div class="field"><label class="check"><input type="checkbox" id="gTrial"> New members must do a trial session first</label></div>
-          <button class="btn btn-primary btn-block" type="submit">Create group</button>
-        </form>
-      </div>
-    </div>`;
-
-  $("#startForm").onsubmit = e => {
-    e.preventDefault();
-    const val = id => $(id).value.trim();
-    const days = $$("#daysField input:checked").map(i => i.value);
-    const fee = Number(val("#gFee"));
-    const checks = [
-      ["#gName", val("#gName").length > 1],
-      ["#daysField", days.length > 0],
-      ["#gEnd", !!val("#gStart") && !!val("#gEnd") && val("#gEnd") > val("#gStart")],
-      ["#gPlace", val("#gPlace").length > 1],
-      ["#gFee", val("#gFee") !== "" && Number.isFinite(fee) && fee >= 0 && fee <= 500],
-      ["#gAbout", val("#gAbout").length > 4]
-    ];
-    let firstBad = null;
-    checks.forEach(([sel, ok]) => {
-      const f = sel === "#daysField" ? $(sel) : $(sel).closest(".field");
-      f.classList.toggle("invalid", !ok);
-      if (!ok && !firstBad) firstBad = f;
-    });
-    if (firstBad) { firstBad.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
-
-    const sport = val("#gSport");
-    const time = `${to12h(val("#gStart"))} – ${to12h(val("#gEnd"))}`;
-    const about = val("#gAbout");
-    const group = {
-      id: "my-" + Date.now(), mine: true, promoted: false,
-      name: val("#gName"), sport, area: val("#gArea"),
-      fee: Math.round(fee), level: val("#gLevel"), members: 1, years: 0,
-      tagline: about.length > 60 ? about.slice(0, 57) + "…" : about,
-      about,
-      sessions: days.map(d => ({ day: d, time, place: val("#gPlace") })),
-      coach: "Organiser-led. No coaching qualifications listed yet.",
-      trial: $("#gTrial").checked ? ["Come along to one trial session", "Organiser confirms your spot"] : null,
-      solo: $("#gSolo").checked,
-      soloNote: $("#gSolo").checked ? "The organiser welcomes people coming on their own." : "The organiser hasn't said whether solo newcomers are a good fit."
-    };
-    state.myGroups.push(group);
-    saveState();
-    Object.assign(filters, { q: "", sport: "", day: "", area: "", solo: false });
-    toast(`🎉 "${group.name}" is live on the main page`);
-    go("#/");
-  };
+    if (m.justJoined) { celebrate(); delete state.memberships[c.id].justJoined; saveState(); }
+    return;
+  }
+  const trial = m.status !== "waiting";
+  app.innerHTML = `<div class="result">
+    <div class="burst wait">${icon(ICONS.clock, 46)}</div>
+    <h1>${m.status === "trialBooked" ? "Trial booked" : trial ? "Trial requested" : "Request sent"}</h1>
+    <p>${m.status === "trialBooked" ? `See you on ${esc(m.trialDate)}. No payment until they accept you.`
+      : trial ? `${esc(firstName(c.organiser.name))} will email ${esc(m.email)} to book your trial. No payment until you're accepted.`
+      : `Waiting for approval. ${esc(firstName(c.organiser.name))} usually replies within 2 days. You'll only pay once you're accepted.`}</p>
+    <div class="panel"><div class="muted small" style="margin-bottom:6px">Where you're at</div><ol class="steps">${joinSteps(c, m)}</ol></div>
+    <div class="note" style="text-align:left;margin-bottom:18px"><span><b>Demo tip:</b> pretend you're the organiser to accept this request and see what happens next.</span></div>
+    <div class="form-actions"><a class="btn btn-ink press" href="#/run/${cid}">Open "Run a club"</a><a class="btn btn-ghost press" href="#/my">See my clubs</a></div>
+  </div>`;
 }
 
 /* ================= 5. My clubs ================= */
 function renderMy() {
   const entries = Object.entries(state.memberships).map(([id, m]) => ({ c: findClub(id), m })).filter(x => x.c);
-  const pending = entries.filter(x => x.m.status !== "joined");
+  const toPay = entries.filter(x => x.m.status === "pay");
+  const waiting = entries.filter(x => ["waiting", "trial", "trialBooked"].includes(x.m.status));
   const joined = entries.filter(x => x.m.status === "joined");
+  const declined = entries.filter(x => x.m.status === "declined");
+  const saved = state.saved.map(findClub).filter(c => c && !state.memberships[c.id] && !c.mine);
   const groups = state.myGroups.slice().reverse();
 
-  const tile = c => `<div class="tile" style="background:${sportOf(c).color}22">${sportOf(c).emoji}</div>`;
-  const reqItem = ({ c, m }) => `
-    <div class="list-item">
-      ${tile(c)}
-      <div class="grow"><a href="#/club/${c.id}"><b>${esc(c.name)}</b></a>
-        <div class="muted small">${esc(c.sport)} · ${esc(c.area)} · requested ${esc(m.date)}</div>
-        ${m.status === "trial" ? `<span class="badge badge-trial">⏳ Trial requested</span>` : `<span class="badge badge-wait">💳 Awaiting payment</span>`}</div>
-      <div class="acts">
-        ${m.status === "trial"
-          ? `<button class="btn btn-lime btn-sm" data-pass="${c.id}" title="Pretend the club accepted you">Demo: trial passed</button>`
-          : `<a class="btn btn-primary btn-sm" href="#/join/${c.id}/pay">Finish payment</a>`}
-        <button class="btn btn-ghost btn-sm" data-cancel="${c.id}">Cancel</button>
-      </div>
-    </div>`;
-  const joinedItem = ({ c, m }) => `
-    <div class="list-item">
-      ${tile(c)}
-      <div class="grow"><a href="#/club/${c.id}"><b>${esc(c.name)}</b></a>
-        <div class="muted small">${esc(c.sport)} · ${clubDays(c).join(", ")} · ${money(c.fee)}${c.fee ? "/month" : ""}</div>
-        <span class="badge badge-good">✓ Member since ${esc(m.paidOn || m.date)}</span></div>
-      <div class="acts"><a class="btn btn-ghost btn-sm" href="#/club/${c.id}">View</a>
-        <button class="btn btn-ghost btn-sm" data-leave="${c.id}">Leave</button></div>
-    </div>`;
-  const groupItem = c => `
-    <div class="list-item">
-      ${tile(c)}
-      <div class="grow"><a href="#/club/${c.id}"><b>${esc(c.name)}</b></a>
-        <div class="muted small">${esc(c.sport)} · ${esc(c.area)} · ${clubDays(c).join(", ")}</div>
-        <span class="badge badge-muted">Organiser</span></div>
-      <div class="acts"><a class="btn btn-ghost btn-sm" href="#/club/${c.id}">View</a>
-        <button class="btn btn-ghost btn-sm" data-delete="${c.id}">Delete</button></div>
-    </div>`;
-  const none = (emoji, text, link) => `<div class="empty" style="padding:28px"><div class="big" style="font-size:2rem">${emoji}</div><p class="muted">${text}</p>${link}</div>`;
+  const top = (c, statusHTML, extra = "") => `<div class="mine-top">${artBox(c, "thumb", 200, 170)}
+    <div class="info"><b>${esc(c.name)}</b><div class="meta">${esc(sportLabel(c))} · ${esc(c.area)}${extra}</div>${statusHTML}</div></div>`;
+  const pill = st => `<span class="status status-${STATUS[st].cls}">${STATUS[st].label}</span>`;
+  const link = c => `#/club/${encodeURIComponent(c.id)}`;
+  const block = (title, items, html) => items.length ? `<div class="group-title"><h2>${title}</h2><span class="n">${items.length}</span></div><div class="mine">${items.map(html).join("")}</div>` : "";
+
+  const all = toPay.length + waiting.length + joined.length + declined.length + saved.length + groups.length;
+  app.innerHTML = `
+    <h1 class="page-title">My clubs</h1>
+    ${all ? "" : `<div class="empty"><h2>Nothing here yet</h2><p>Join a club, save a few with the heart, or start your own group.</p><a class="btn btn-main press" href="#/">Find your people</a></div>`}
+    ${block("To do", toPay, ({ c }) => `<div class="mine-item">${top(c, pill("pay"))}
+      <div class="mine-acts"><a class="btn btn-main btn-sm press" href="#/join/${encodeURIComponent(c.id)}/pay">Finish payment · ${money(c.fee)}</a></div></div>`)}
+    ${block("Waiting on the club", waiting, ({ c, m }) => `<div class="mine-item">${top(c, pill(m.status), m.status === "trialBooked" ? ` · ${esc(m.trialDate)}` : ` · asked ${esc(m.date)}`)}
+      <div class="mine-acts"><a class="btn btn-ink btn-sm press" href="#/run/${encodeURIComponent(c.id)}">Pretend you're the organiser</a>
+      <button class="btn btn-ghost btn-sm press" data-cancel="${esc(c.id)}">Cancel</button></div></div>`)}
+    ${block("You're in", joined, ({ c }) => { const n = nextSession(c); return `<div class="mine-item">${top(c, `<span class="status status-good">${n ? "Next: " + esc(n.label) : "Member"}</span>`)}
+      <div class="mine-acts"><a class="btn btn-ghost btn-sm press" href="${link(c)}">View club</a><button class="btn btn-ghost btn-sm press" data-leave="${esc(c.id)}">Leave</button></div></div>`; })}
+    ${block("Saved", saved, c => `<div class="mine-item">${top(c, "", ` · ${c.fee ? money(c.fee) + "/mo" : "Free"}`)}
+      <div class="mine-acts"><a class="btn btn-main btn-sm press" href="${link(c)}">View club</a><button class="btn btn-ghost btn-sm press" data-unsave="${esc(c.id)}">Unsave</button></div></div>`)}
+    ${block("Groups you started", groups, c => { const n = openRequests(c).length; return `<div class="mine-item">${top(c, `<span class="status status-main">${n ? plural(n, "request") + " waiting" : "You organise this"}</span>`)}
+      <div class="mine-acts"><a class="btn btn-ink btn-sm press" href="#/run/${encodeURIComponent(c.id)}">Manage</a><a class="btn btn-ghost btn-sm press" href="#/start/${encodeURIComponent(c.id)}">Edit</a></div></div>`; })}
+    ${block("Not this time", declined, ({ c }) => `<div class="mine-item">${top(c, pill("declined"))}
+      <div class="mine-acts"><a class="btn btn-ghost btn-sm press" href="${link(c)}">View club</a><button class="btn btn-ghost btn-sm press" data-remove="${esc(c.id)}">Remove</button></div></div>`)}
+    ${resetNote}`;
+
+  const drop = id => { delete state.memberships[id]; saveState(); renderMy(); };
+  $$("[data-cancel]").forEach(b => b.onclick = () => { const c = findClub(b.dataset.cancel); confirmSheet("Cancel your request?", `Your request to ${c.name} will be withdrawn.`, "Cancel request", () => { drop(c.id); toast("Request cancelled"); }); });
+  $$("[data-leave]").forEach(b => b.onclick = () => { const c = findClub(b.dataset.leave); confirmSheet(`Leave ${c.name}?`, c.fee ? "Your monthly fee would stop from next month (pretend)." : "You can rejoin anytime.", "Leave club", () => { drop(c.id); toast(`You left ${c.name}`); }); });
+  $$("[data-remove]").forEach(b => b.onclick = () => drop(b.dataset.remove));
+  $$("[data-unsave]").forEach(b => b.onclick = () => { toggleSave(b.dataset.unsave); renderMy(); });
+  wireReset();
+}
+
+/* ================= 4. Start or edit a group ================= */
+function renderStart(editId) {
+  const g = editId ? state.myGroups.find(x => x.id === editId) : null;
+  if (editId && !g) return notFound();
+  const v = g || { name: "", sport: "Running", area: "Tampines", sessions: [], fee: 0, level: "All levels", vibe: 20, type: "approval", solo: true, about: "", organiser: { intro: "" } };
+  const s0 = v.sessions[0] || { start: "19:00", end: "20:30", place: "" };
+  const days = v.sessions.map(s => s.day);
+  const vibeName = vibeOf(v).name;
+  const sportOptions = Object.keys(SPORTS).map(s => `<option ${v.sport === s ? "selected" : ""}>${s}</option>`).join("");
 
   app.innerHTML = `
-    <h1>My clubs</h1>
-    <p class="muted">Your join requests, the clubs you're in, and groups you've started.</p>
+    ${g ? `<a class="back-link" href="#/run/${encodeURIComponent(g.id)}">${ICONS.back} Back</a>` : ""}
+    <h1 class="page-title">${g ? "Edit your group" : "Start a group"}</h1>
+    <p class="page-sub">${g ? "Changes show up straight away." : "Can't find your sport, area or time? Start it. It shows up on Discover straight away."}</p>
+    <form id="groupForm" novalidate>
+      <div class="field"><label for="gName">Group name</label>
+        <input class="input" id="gName" maxlength="40" placeholder="e.g. Punggol Sunset Runners" value="${esc(v.name)}"><span class="err">Give your group a name.</span></div>
+      <div class="row2">
+        <div class="field"><label for="gSport">Sport</label><select class="input" id="gSport">${sportOptions}</select></div>
+        <div class="field"><label for="gArea">Area</label><select class="input" id="gArea">${AREAS.map(a => `<option ${v.area === a ? "selected" : ""}>${a}</option>`).join("")}</select></div>
+      </div>
+      <div class="field" id="customField" ${v.sport === "Other" ? "" : "hidden"}><label for="gCustom">What sport?</label>
+        <input class="input" id="gCustom" maxlength="24" placeholder="e.g. Kin-ball, Bouldering" value="${esc(v.customSport || "")}"><span class="err">Tell people what you'll play.</span></div>
+      <div class="field" id="daysField"><span class="label">Meeting days</span>
+        <div class="day-picks">${DAYS.map(d => `<label><input type="checkbox" value="${d}" ${days.includes(d) ? "checked" : ""}><span>${d}</span></label>`).join("")}</div>
+        <span class="err">Pick at least one day.</span></div>
+      <div class="row2">
+        <div class="field"><label for="gStart">Starts</label><input class="input" id="gStart" type="time" value="${s0.start}"></div>
+        <div class="field"><label for="gEnd">Ends</label><input class="input" id="gEnd" type="time" value="${s0.end}"><span class="err">Must end after it starts.</span></div>
+      </div>
+      <div class="field"><label for="gPlace">Where you meet</label>
+        <input class="input" id="gPlace" maxlength="60" placeholder="e.g. Punggol Waterway Park, main entrance" value="${esc(s0.place)}"><span class="err">Say where people should go.</span></div>
+      <div class="row2">
+        <div class="field"><label for="gFee">Monthly fee (S$)</label>
+          <input class="input" id="gFee" type="number" inputmode="numeric" min="0" max="500" step="1" value="${v.fee}"><span class="hint">0 = free</span><span class="err">0 to 500, please.</span></div>
+        <div class="field"><label for="gLevel">Level</label><select class="input" id="gLevel">${LEVELS.map(l => `<option ${v.level === l ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      </div>
+      <div class="field"><span class="label">The vibe</span>
+        <div class="chips" id="vibeChips">${VIBES.map(x => `<button type="button" class="chip ${x.name === vibeName ? "on" : ""}" data-vibe="${x.name}">${x.name}</button>`).join("")}</div></div>
+      <div class="field"><span class="label">How people join</span>
+        <div class="choice-list">${Object.entries(JOIN_TYPES).map(([k, t]) => `<label class="choice"><input type="radio" name="gType" value="${k}" ${v.type === k ? "checked" : ""}><span><b>${t.label}</b><small>${t.blurb}</small></span></label>`).join("")}</div></div>
+      <div class="field"><label class="switch-row"><span><b>Fine to come alone</b><small>You'll look after people who come solo.</small></span>
+        <span class="switch"><input type="checkbox" id="gSolo" ${v.solo ? "checked" : ""}><span></span></span></label></div>
+      <div class="field"><label for="gAbout">About the group</label>
+        <textarea class="input" id="gAbout" maxlength="300" placeholder="What will you do? Who's it for?">${esc(v.about)}</textarea><span class="err">A sentence or two, please.</span></div>
+      <div class="field"><label for="gIntro">About you, the organiser <span class="opt">(optional)</span></label>
+        <textarea class="input" id="gIntro" maxlength="160" placeholder="e.g. Started running last year, looking for a crew.">${esc(v.organiser.intro || "")}</textarea></div>
+      <div class="form-actions">
+        <button class="btn btn-main btn-block press" type="submit">${g ? "Save changes" : "Create group"}</button>
+        ${g ? `<button class="btn btn-ghost btn-block press" type="button" id="deleteGroup">Delete group</button>` : ""}
+      </div>
+    </form>`;
 
-    <div class="section-head"><h2>Requests <span class="count">${pending.length}</span></h2></div>
-    <div class="list">${pending.length ? pending.map(reqItem).join("") : none("📨", "No open requests.", "")}</div>
+  let vibe = v.vibe;
+  $("#gSport").onchange = e => { $("#customField").hidden = e.target.value !== "Other"; };
+  $$("#vibeChips .chip").forEach(b => b.onclick = () => {
+    vibe = { Casual: 20, Structured: 50, Competitive: 85 }[b.dataset.vibe];
+    $$("#vibeChips .chip").forEach(x => x.classList.toggle("on", x === b));
+  });
+  if (g) $("#deleteGroup").onclick = () => confirmSheet(`Delete "${g.name}"?`, "It disappears from Discover, along with its requests.", "Delete group", () => {
+    state.myGroups = state.myGroups.filter(x => x.id !== g.id);
+    delete state.org[g.id]; delete state.promoted[g.id]; delete state.memberships[g.id];
+    state.saved = state.saved.filter(x => x !== g.id);
+    saveState(); toast("Group deleted"); go("#/my");
+  });
 
-    <div class="section-head"><h2>Clubs I've joined <span class="count">${joined.length}</span></h2></div>
-    <div class="list">${joined.length ? joined.map(joinedItem).join("") : none("🏟️", "You haven't joined a club yet.", `<a class="btn btn-primary" href="#/">Find a club</a>`)}</div>
+  $("#groupForm").onsubmit = e => {
+    e.preventDefault();
+    const val = sel => $(sel).value.trim();
+    const pickedDays = $$("#daysField input:checked").map(i => i.value);
+    const sport = val("#gSport"), fee = Number(val("#gFee"));
+    const checks = [
+      ["#gName", val("#gName").length > 1],
+      ["#gCustom", sport !== "Other" || val("#gCustom").length > 1],
+      ["#daysField", pickedDays.length > 0],
+      ["#gEnd", !!val("#gStart") && !!val("#gEnd") && val("#gEnd") > val("#gStart")],
+      ["#gPlace", val("#gPlace").length > 1],
+      ["#gFee", val("#gFee") !== "" && Number.isFinite(fee) && fee >= 0 && fee <= 500],
+      ["#gAbout", val("#gAbout").length > 4]
+    ];
+    let bad = null;
+    checks.forEach(([sel, ok]) => { const f = sel === "#daysField" ? $(sel) : $(sel).closest(".field"); f.classList.toggle("invalid", !ok); if (!ok && !bad) bad = f; });
+    if (bad) { bad.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
 
-    <div class="section-head"><h2>Groups I started <span class="count">${groups.length}</span></h2></div>
-    <div class="list">${groups.length ? groups.map(groupItem).join("") : none("🌱", "Nothing in your area? Start a group.", `<a class="btn btn-ghost" href="#/start">➕ Start a group</a>`)}</div>
-    ${resetLink}`;
-
-  $$("[data-pass]").forEach(b => b.onclick = () => {
-    const c = findClub(b.dataset.pass);
-    const m = state.memberships[c.id];
-    if (c.fee) {
-      state.memberships[c.id] = { ...m, status: "pay" };
-      saveState();
-      toast("🎉 Trial passed! Now confirm your membership");
-      go(`#/join/${c.id}/pay`);
+    const type = $("input[name=gType]:checked").value;
+    const fields = {
+      name: val("#gName"), sport, customSport: sport === "Other" ? val("#gCustom") : "", area: val("#gArea"),
+      fee: Math.round(fee), level: val("#gLevel"), type, vibe, solo: $("#gSolo").checked, about: val("#gAbout"),
+      photo: SPORT_PHOTOS[sport] || SPORT_PHOTOS.Other,
+      sessions: pickedDays.map(d => ({ day: d, start: val("#gStart"), end: val("#gEnd"), place: val("#gPlace") })),
+      organiser: { name: "You", intro: val("#gIntro") || "Just started this group. Come say hi!" },
+      trialSteps: type === "trial" ? ["Come along to one trial session", "Organiser confirms your spot"] : null
+    };
+    if (g) {
+      Object.assign(g, fields);
+      saveState(); toast("Saved"); go(`#/run/${encodeURIComponent(g.id)}`);
     } else {
-      state.memberships[c.id] = { ...m, status: "joined", paidOn: today() };
-      saveState();
-      toast(`🎉 You're now a member of ${c.name}`);
-      renderMy();
+      const id = "my-" + Date.now();
+      const r = seededRandom(id);
+      const pool = SAMPLE_REQUESTERS.slice();
+      const group = {
+        id, mine: true, promoted: false, members: 1, years: 0, verified: false, certifiedCoach: false, soloThisMonth: 0,
+        createdOn: thisMonth(), reviews: [], coaches: [],
+        sampleRequests: ["Just now", "1 hour ago", "Yesterday"].map((when, i) => ({ id: `${id}-r${i}`, name: pool.splice(Math.floor(r() * pool.length), 1)[0], note: SAMPLE_NOTES[Math.floor(r() * SAMPLE_NOTES.length)], when })),
+        ...fields
+      };
+      state.myGroups.push(group);
+      saveState(); resetFilters();
+      toast("Your group is live on Discover");
+      go("#/");
     }
-  });
-  $$("[data-cancel]").forEach(b => b.onclick = () => {
-    const c = findClub(b.dataset.cancel);
-    modal(`<h2>Cancel request?</h2><p class="muted">Your request to join ${esc(c.name)} will be withdrawn.</p>`,
-      [{ label: "Keep it" }, { label: "Cancel request", cls: "btn-primary", action: () => { delete state.memberships[c.id]; saveState(); toast("Request cancelled"); renderMy(); } }]);
-  });
-  $$("[data-leave]").forEach(b => b.onclick = () => {
-    const c = findClub(b.dataset.leave);
-    modal(`<h2>Leave ${esc(c.name)}?</h2><p class="muted">${c.fee ? "Your monthly fee would stop at the end of this month (pretend)." : "You can always rejoin later."}</p>`,
-      [{ label: "Stay" }, { label: "Leave club", cls: "btn-primary", action: () => { delete state.memberships[c.id]; saveState(); toast(`You left ${c.name}`); renderMy(); } }]);
-  });
-  $$("[data-delete]").forEach(b => b.onclick = () => {
-    const c = findClub(b.dataset.delete);
-    modal(`<h2>Delete "${esc(c.name)}"?</h2><p class="muted">It will disappear from the main page.</p>`,
-      [{ label: "Keep it" }, { label: "Delete group", cls: "btn-primary", action: () => {
-        state.myGroups = state.myGroups.filter(g => g.id !== c.id); saveState(); toast("Group deleted"); renderMy();
-      } }]);
-  });
-  wireReset();
+  };
 }
 
-/* ================= 6. For clubs (dashboard) ================= */
-function renderDashboard() {
-  const club = findClub(DASHBOARD_SAMPLE.clubId);
-  const d = state.dash;
-  const sp = sportOf(club);
-  const members = [...DASHBOARD_SAMPLE.members, ...d.newMembers];
-  const memberCount = club.members + d.newMembers.length;
-  const months = DASHBOARD_SAMPLE.monthlyFees.map((m, i, arr) =>
-    i === arr.length - 1 ? { ...m, amount: m.amount + d.newMembers.length * club.fee } : m);
-  const thisMonth = months[months.length - 1].amount;
-  const lastMonth = months[months.length - 2].amount;
-  const max = Math.max(...months.map(m => m.amount));
-  const unpaid = members.filter(m => !m.paid).length;
+/* ================= 6. Run a club ================= */
+let showAllFor = null;
+function renderRun(id) {
+  const fallback = state.myGroups.length ? state.myGroups[state.myGroups.length - 1].id : "sled-push-society";
+  const c = findClub(id || fallback);
+  if (!c) return notFound();
+  const o = org(c.id);
+  const reqs = openRequests(c);
+  const members = memberList(c);
+  const fees = feeSummary(c);
+  const pct = Math.round(SETTINGS.platformFeeRate * 1000) / 10;
+  const showAll = showAllFor === c.id;
+  const newest = members.slice().reverse();
+  const visible = showAll ? newest : newest.slice(0, 8);
+  const newCount = members.filter(x => x.isNew).length;
+
+  const reqActions = q => {
+    if (c.type === "trial") return q.stage === "booked"
+      ? `<button class="btn btn-good btn-sm press" data-act="accept" data-req="${q.id}">Passed · accept</button><button class="btn btn-ghost btn-sm press" data-act="decline" data-req="${q.id}">Not a fit</button>`
+      : `<button class="btn btn-main btn-sm press" data-act="book" data-req="${q.id}">Book trial</button><button class="btn btn-ghost btn-sm press" data-act="decline" data-req="${q.id}">Decline</button>`;
+    return `<button class="btn btn-main btn-sm press" data-act="accept" data-req="${q.id}">Accept</button><button class="btn btn-ghost btn-sm press" data-act="decline" data-req="${q.id}">Decline</button>`;
+  };
 
   app.innerHTML = `
-    <div class="dash-head">
-      <div>
-        <div class="muted small">Club dashboard · sample data</div>
-        <h1 style="margin:0">${sp.emoji} ${esc(club.name)}</h1>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${d.promoted ? `<span class="badge badge-promo" style="font-size:.8rem;padding:6px 12px">⚡ Promoted</span>` : ""}
-        <a class="btn btn-ghost btn-sm" href="#/club/${club.id}">View public profile</a>
+    <h1 class="page-title">Run a club</h1>
+    <div class="manage-pick"><label for="pick">Demo: pretend you organise any club</label>
+      <select class="input" id="pick">
+        ${state.myGroups.length ? `<optgroup label="Your groups">${state.myGroups.slice().reverse().map(g => `<option value="${esc(g.id)}" ${g.id === c.id ? "selected" : ""}>${esc(g.name)}</option>`).join("")}</optgroup>` : ""}
+        <optgroup label="Sample clubs">${CLUBS.map(x => `<option value="${x.id}" ${x.id === c.id ? "selected" : ""}>${esc(x.name)}${state.memberships[x.id] && ["waiting", "trial", "trialBooked"].includes(state.memberships[x.id].status) ? " · your request" : ""}</option>`).join("")}</optgroup>
+      </select></div>
+    ${miniClub(c)}
+    <div class="mine-acts" style="margin:-8px 0 20px">
+      <a class="btn btn-ghost btn-sm press" href="#/club/${encodeURIComponent(c.id)}">View page</a>
+      ${c.mine ? `<a class="btn btn-ghost btn-sm press" href="#/start/${encodeURIComponent(c.id)}">Edit group</a>` : ""}
+    </div>
+
+    <div class="stat-grid">
+      <div class="stat"><div class="k">Members</div><div class="v">${members.length}</div><div class="s">${newCount ? `+${newCount} new this month` : "&nbsp;"}</div></div>
+      <div class="stat"><div class="k">Join requests</div><div class="v">${reqs.length}</div><div class="s">${c.type === "open" ? "Open club, no approval" : reqs.length ? "waiting for you" : "all caught up"}</div></div>
+      <div class="stat"><div class="k">Collected (${MONTHS[sgParts(now()).month - 1]})</div><div class="v">${money(fees.collected)}</div><div class="s">from ${plural(fees.paid, "paid member")}</div></div>
+      <div class="stat"><div class="k">Unpaid</div><div class="v">${money(fees.unpaidAmount)}</div><div class="s">${fees.unpaid ? plural(fees.unpaid, "member") + " yet to pay" : "everyone's paid"}</div></div>
+    </div>
+
+    <div class="section"><h2>Join requests</h2>
+      <div class="panel">${c.type === "open" && !reqs.length ? `<p class="muted">This is an open club, so people join straight away. Switch to an approval or trial club to review people first.</p>`
+        : reqs.length ? reqs.map(q => `<div class="req">${avatar(q.name)}<div class="who">
+            <b>${esc(q.name)}</b>${q.isYou ? `<span class="you-tag">You</span>` : ""} <span class="when">· ${esc(q.when)}</span>
+            <div class="msg">${c.type === "trial" ? `<span class="status status-wait" style="margin:0 0 4px">${q.stage === "booked" ? "Trial booked" : "Wants a trial"}</span><br>` : ""}"${esc(q.note)}"</div>
+            <div class="acts">${reqActions(q)}</div></div></div>`).join("")
+        : `<p class="muted">All caught up. No one's waiting.</p>`}</div>
+    </div>
+
+    <div class="section"><h2>Fees this month</h2>
+      <div class="panel">${c.fee === 0 ? `<p class="muted">This club is free, so there's nothing to collect.</p>` : `
+        <table class="fee-table">
+          <tr><td>Collected <span class="muted small">(${fees.paid} × ${money(c.fee)})</span></td><td>${money(fees.collected)}</td></tr>
+          <tr class="minus"><td>ACCA fee (${pct}%)</td><td>−${money(fees.platform)}</td></tr>
+          <tr class="total"><td>Club receives</td><td>${money(fees.receives)}</td></tr>
+        </table>
+        <div class="note" style="margin-top:12px"><span><b>Not counted:</b> ${money(fees.unpaidAmount)} unpaid from ${plural(fees.unpaid, "member")}. ACCA only takes its ${pct}% from fees that are actually paid.</span></div>`}
       </div>
     </div>
 
-    <div class="stats">
-      <div class="stat"><div class="label">Members</div><div class="value">${memberCount}</div><div class="delta">▲ ${3 + d.newMembers.length} this month</div></div>
-      <div class="stat"><div class="label">Join requests</div><div class="value">${d.requests.length}</div><div class="delta" style="color:var(--muted)">waiting for you</div></div>
-      <div class="stat"><div class="label">Fees collected (Dec)</div><div class="value">S$${thisMonth.toLocaleString("en-SG")}</div><div class="delta">▲ ${Math.round((thisMonth / lastMonth - 1) * 100)}% vs Nov</div></div>
-      <div class="stat"><div class="label">Profile views (30 days)</div><div class="value">${d.promoted ? "3,480" : "1,240"}</div><div class="delta">${d.promoted ? "▲ boosted by promotion" : "▲ 12% vs last month"}</div></div>
-    </div>
-
-    <div class="dash-grid">
-      <div>
-        <div class="panel">
-          <h2>Join requests</h2>
-          ${d.requests.length ? d.requests.map(r => `
-            <div class="req">
-              <div class="avatar" style="background:${avatarColor(r.name)}">${initials(r.name)}</div>
-              <div style="flex:1">
-                <b>${esc(r.name)}</b> <span class="muted small">· ${esc(r.when)}</span>
-                <div class="small">"${esc(r.note)}"</div>
-                <div class="acts">
-                  <button class="btn btn-primary btn-sm" data-accept="${r.id}">Accept</button>
-                  <button class="btn btn-ghost btn-sm" data-decline="${r.id}">Decline</button>
-                </div>
-              </div>
-            </div>`).join("") : `<div class="callout good"><span class="ico">🎉</span><div>All caught up — no requests waiting.</div></div>`}
-        </div>
-
-        <div class="panel">
-          <h2>Fees collected</h2>
-          <p class="muted small" style="margin-top:-4px">Monthly membership fees, last 6 months (S$). Hover a bar for the exact amount.</p>
-          <div class="chart" role="img" aria-label="Fees collected: ${months.map(m => `${m.month} S$${m.amount}`).join(", ")}">
-            ${months.map(m => `<div class="bar-wrap" tabindex="0"><div class="bar" style="height:${(m.amount / max * 100).toFixed(1)}%"></div><span class="bar-tip">${m.month}: S$${m.amount.toLocaleString("en-SG")}</span></div>`).join("")}
-          </div>
-          <div class="chart-labels">${months.map(m => `<span>${m.month}</span>`).join("")}</div>
-        </div>
-      </div>
-
-      <div>
-        <div class="promo-card">
-          ${d.promoted ? `
-            <div class="badge badge-promo">⚡ Promotion active</div>
-            <h2 style="margin-top:10px">Your club is promoted</h2>
-            <p style="color:rgba(255,255,255,.85)">It now shows first on the main page with a "Promoted" label. Billed S$30/month (pretend).</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <a class="btn btn-lime btn-sm" href="#/">See it on the main page</a>
-              <button class="btn btn-ghost btn-sm" style="color:#fff;border-color:rgba(255,255,255,.4)" id="stopPromo">Stop promotion</button>
-            </div>` : `
-            <h2>Get found faster</h2>
-            <div class="price">S$30<span style="font-size:1rem;color:#fff;font-weight:600"> / month</span></div>
-            <ul>
-              <li>Show at the top of the main page</li>
-              <li>A bright "Promoted" label on your card</li>
-              <li>Cancel anytime</li>
-            </ul>
-            <button class="btn btn-lime btn-block" id="promoBtn">⚡ Promote my club</button>`}
-        </div>
-
-        <div class="panel">
-          <h2>Members <span class="muted small" style="font-weight:500">· showing ${members.length} of ${memberCount}</span></h2>
-          ${unpaid ? `<p class="small muted">${unpaid} member${unpaid === 1 ? " hasn't" : "s haven't"} paid this month.</p>` : ""}
-          <table class="table">
-            <thead><tr><th>Name</th><th>Since</th><th>Dec fee</th></tr></thead>
-            <tbody>
-              ${members.slice().reverse().map(m => `<tr>
-                <td>${esc(m.name)}</td><td class="muted">${esc(m.since)}</td>
-                <td>${m.paid ? `<span class="badge badge-good">Paid</span>`
-                  : d.reminded.includes(m.name) ? `<span class="badge badge-muted">Reminded</span>`
-                  : `<button class="btn btn-ghost btn-sm" data-remind="${esc(m.name)}">Remind</button>`}</td>
-              </tr>`).join("")}
-            </tbody>
-          </table>
-        </div>
+    <div class="section"><h2>Members <span class="muted small" style="font-family:var(--font-body);font-weight:600">${members.length}</span></h2>
+      <div class="panel">
+        ${visible.map(x => `<div class="member-row">${avatar(x.name)}<div class="who"><b>${esc(x.name)}${x.isYou ? ` <span class="you-tag">You</span>` : ""}</b><span>${x.role === "organiser" ? "Organiser" : (x.isNew ? "Joined " : "Since ") + esc(x.since)}</span></div>
+          <div class="acts">${x.role === "organiser" || c.fee === 0 ? "" : x.paid ? `<span class="status status-good" style="margin:0">Paid</span>`
+            : `${o.reminded[x.key] ? `<span class="status status-muted" style="margin:0">Reminded</span>` : `<button class="tiny-btn" data-remind="${esc(x.key)}">Remind</button>`}<button class="tiny-btn" data-paid="${esc(x.key)}">Mark paid</button>`}</div></div>`).join("")}
+        ${members.length > 8 ? `<button class="link" id="toggleAll" style="margin-top:8px">${showAll ? "Show fewer" : `Show all ${members.length}`}</button>` : ""}
       </div>
     </div>
-    ${resetLink}`;
 
-  $$("[data-accept]").forEach(b => b.onclick = () => {
-    const r = d.requests.find(x => x.id === b.dataset.accept);
-    d.requests = d.requests.filter(x => x !== r);
-    d.newMembers.push({ name: r.name, since: "Dec 2026", paid: true });
-    saveState(); toast(`✓ ${r.name} accepted`); renderDashboard();
-  });
-  $$("[data-decline]").forEach(b => b.onclick = () => {
-    const r = d.requests.find(x => x.id === b.dataset.decline);
-    modal(`<h2>Decline ${esc(r.name)}?</h2><p class="muted">They'll get a polite message saying the club is full right now.</p>`,
-      [{ label: "Back" }, { label: "Decline", cls: "btn-primary", action: () => {
-        d.requests = d.requests.filter(x => x !== r); saveState(); toast("Request declined"); renderDashboard();
-      } }]);
-  });
-  $$("[data-remind]").forEach(b => b.onclick = () => {
-    d.reminded.push(b.dataset.remind); saveState(); toast(`Payment reminder sent to ${b.dataset.remind} (pretend)`); renderDashboard();
-  });
-  const promoBtn = $("#promoBtn");
-  if (promoBtn) promoBtn.onclick = () => modal(`
-      <div class="demo-label">⚠️ Demo only</div>
-      <h2>Promote ${esc(club.name)}?</h2>
-      <p class="muted">S$30 a month, cancel anytime. In this prototype no payment is taken and no card details are needed.</p>`,
-    [{ label: "Not now" }, { label: "Promote for S$30/month", cls: "btn-primary", action: () => {
-      d.promoted = true; saveState(); toast("⚡ Your club is now promoted"); renderDashboard();
-    } }]);
-  const stop = $("#stopPromo");
-  if (stop) stop.onclick = () => { d.promoted = false; saveState(); toast("Promotion stopped"); renderDashboard(); };
+    <div class="section">
+      <div class="promo-card">
+        ${c.promoted ? `<h2>You're promoted</h2><p>Your club shows first on Discover with a "Promoted" label. ${money(SETTINGS.promoteFee)}/month (pretend).</p>
+          <div class="mine-acts"><a class="btn btn-main btn-sm press" href="#/">See it on Discover</a><button class="btn btn-ghost btn-sm press" id="stopPromo">Stop</button></div>`
+        : `<h2>Get found faster</h2><p>Show at the top of Discover with a "Promoted" label. Cancel anytime.</p>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><span class="price">${money(SETTINGS.promoteFee)}<small style="font-size:var(--t-s);color:rgba(255,255,255,.7)"> /month</small></span><button class="btn btn-main press" id="promoBtn">Promote my club</button></div>`}
+      </div>
+    </div>
+    ${resetNote}`;
+
+  $("#pick").onchange = e => go(`#/run/${encodeURIComponent(e.target.value)}`);
+  const t = $("#toggleAll"); if (t) t.onclick = () => { showAllFor = showAll ? null : c.id; renderRun(c.id); };
+  $$("[data-act]").forEach(b => b.onclick = () => handleRequest(c, b.dataset.req, b.dataset.act));
+  $$("[data-remind]").forEach(b => b.onclick = () => { o.reminded[b.dataset.remind] = true; saveState(); toast(`Reminder sent to ${firstName(b.dataset.remind)} (pretend)`); renderRun(c.id); });
+  $$("[data-paid]").forEach(b => b.onclick = () => { o.paid[b.dataset.paid] = true; saveState(); toast(`${firstName(b.dataset.paid)} marked as paid`); renderRun(c.id); });
+  const pb = $("#promoBtn");
+  if (pb) pb.onclick = () => openSheet(`<div class="demo-label">Demo only</div><h2>Promote ${esc(c.name)}?</h2>
+    <p class="lead">${money(SETTINGS.promoteFee)} a month, cancel anytime. No payment is taken in this demo.</p>
+    <div class="sheet-actions"><button class="btn btn-ghost press" data-close>Not now</button><button class="btn btn-main press" id="yesPromo">Promote</button></div>`,
+    s => { $("#yesPromo", s).onclick = () => { state.promoted[c.id] = true; saveState(); closeSheet(); toast("Your club is now promoted"); renderRun(c.id); }; });
+  const sp = $("#stopPromo"); if (sp) sp.onclick = () => { delete state.promoted[c.id]; saveState(); toast("Promotion stopped"); renderRun(c.id); };
   wireReset();
 }
+
+// Organiser decisions. Your own request updates what you see in My clubs.
+function handleRequest(c, reqId, act) {
+  const o = org(c.id);
+  const isYou = reqId === "you";
+  const m = state.memberships[c.id];
+  const who = isYou ? "You" : (sampleRequests(c).find(q => q.id === reqId) || {}).name;
+  const apply = () => {
+    if (act === "book") {
+      const n = nextSession(c);
+      if (isYou) Object.assign(m, { status: "trialBooked", trialDate: n ? n.label : "the next session" });
+      else o.decisions[reqId] = "trialBooked";
+      toast(isYou ? "Trial booked. Check My clubs" : `Trial booked for ${firstName(who)}`);
+    } else if (act === "accept") {
+      if (isYou) {
+        if (c.fee) m.status = "pay";
+        else Object.assign(m, { status: "joined", joinedMonth: thisMonth(), paidOn: todayLabel() });
+      } else o.decisions[reqId] = "accepted";
+      toast(isYou ? (c.fee ? "Accepted! Go to My clubs to pay" : "Accepted! You're in") : `${firstName(who)} is in`);
+    } else {
+      if (isYou) m.status = "declined"; else o.decisions[reqId] = "declined";
+      toast(isYou ? "Declined. My clubs now says \"Not this time\"" : `${firstName(who)} declined`);
+    }
+    saveState(); renderRun(c.id);
+  };
+  if (act === "decline") confirmSheet(`Decline ${isYou ? "your own request" : firstName(who)}?`, "They'll get a kind message saying it's not the right fit right now.", "Decline", apply);
+  else apply();
+}
+
+/* ================= Side panel shortcuts (laptop) ================= */
+$$(".try-link[data-search]").forEach(a => a.addEventListener("click", () => {
+  resetFilters(); filters.q = a.dataset.search;
+  if (location.hash === "#/" || location.hash === "") router();
+}));
 
 /* ================= Start ================= */
-updateBadge();
+updateBadges();
 router();

@@ -2,37 +2,58 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ClubFinder — find your sports club in Singapore</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FAF6F0">
+  <title>ACCA — find your sports club in Singapore</title>
+  <!-- Fonts from Google Fonts: Archivo for the ACCA logo, one font for everything else.
+       If there's no internet, the app uses your computer's own fonts instead. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@125,900&family=Geist:wght@400..800&display=swap">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <!-- Top bar (logo + menu). On phones the menu moves to the bottom of the screen. -->
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a href="#/" class="logo" aria-label="ClubFinder home">
-        <span class="logo-mark">CF</span>
-        <span class="logo-text">Club<b>Finder</b></span>
-      </a>
-      <nav class="nav" aria-label="Main">
-        <a href="#/" data-nav="home"><span class="nav-ico">🔎</span><span>Find clubs</span></a>
-        <a href="#/start" data-nav="start"><span class="nav-ico">➕</span><span>Start a group</span></a>
-        <a href="#/my" data-nav="my"><span class="nav-ico">⭐</span><span>My clubs</span><span class="nav-badge" id="myBadge" hidden></span></a>
-        <a href="#/dashboard" data-nav="dashboard"><span class="nav-ico">📊</span><span>For clubs</span></a>
-      </nav>
+  <div class="stage">
+    <!-- Laptop only: the name, a one-line intro and "try this" shortcuts beside the phone -->
+    <aside class="side">
+      <div class="wordmark wordmark-lg">ACCA</div>
+      <p class="side-intro">Find a sports club in Singapore and actually show up, even if you're starting solo.</p>
+      <div class="try">
+        <div class="try-title">Try this</div>
+        <a class="try-link" href="#/club/dink-drive"><span class="try-dot"></span>Join an open club</a>
+        <a class="try-link" href="#/club/sled-push-society"><span class="try-dot"></span>Ask to join an approval club</a>
+        <a class="try-link" href="#/club/station-eight"><span class="try-dot"></span>Request a trial</a>
+        <a class="try-link" href="#/run"><span class="try-dot"></span>Accept people as an organiser</a>
+        <a class="try-link" href="#/start"><span class="try-dot"></span>Start your own group</a>
+        <a class="try-link" data-search="weekend" href="#/"><span class="try-dot"></span>Search "weekend"</a>
+      </div>
+      <p class="side-note">Demo only · made-up clubs and people · no real payments<br>Club photos from Pexels (free to use)</p>
+    </aside>
+
+    <!-- The phone. On a real phone the frame disappears and the app fills the screen. -->
+    <div class="phone">
+      <div class="screen" id="screen">
+        <div class="scroll" id="scroll"><main id="app" tabindex="-1"></main></div>
+        <div id="bottomBar"></div>
+        <nav class="tabbar" aria-label="Main">
+          <a href="#/" data-tab="discover">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg><span>Discover</span></a>
+          <a href="#/my" data-tab="my">
+            <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg><span>My clubs</span><i class="tab-badge" id="myBadge" hidden></i></a>
+          <a href="#/start" data-tab="start">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg><span>Start a group</span></a>
+          <a href="#/run" data-tab="run">
+            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 15v-3M12 15V9M16 15v-5"/></svg><span>Run a club</span><i class="tab-badge" id="runBadge" hidden></i></a>
+        </nav>
+        <div id="sheet" class="sheet-wrap" hidden></div>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+        <div id="confetti" class="confetti" aria-hidden="true"></div>
+      </div>
     </div>
-  </header>
-
-  <div class="demo-strip">Prototype · all clubs, people and payments are pretend</div>
-
-  <!-- Each screen is drawn into here by app.js -->
-  <main id="app" tabindex="-1"></main>
-
-  <!-- Pop-up box and little notification, used by app.js -->
-  <div id="modal" class="modal" hidden></div>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  </div>
 
   <script src="data.js"></script>
+  <script src="illustrations.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
